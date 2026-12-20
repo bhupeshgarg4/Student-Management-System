@@ -34,6 +34,10 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading,      setLoading]      = useState(false);
 
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+
   const [signupOpen,    setSignupOpen]    = useState(false);
   const [signupStep,    setSignupStep]    = useState<1 | 2>(1);
   const [signupLoading, setSignupLoading] = useState(false);
@@ -73,6 +77,25 @@ export default function Login() {
       setLoading(false);
       toast({ title: "Connection Error", description: "Could not reach server. Please try again.", variant: "destructive" });
     }
+  };
+
+  const openForgotPassword = () => {
+    setForgotEmail(isStudent ? "" : identifier.trim());
+    setForgotOpen(true);
+  };
+
+  const handleForgotRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotLoading(true);
+    try {
+      const role = selectedRole === "school_admin" ? "schooladmin" : selectedRole;
+      await api.post("/auth/forgot-password", { email: forgotEmail.trim(), role });
+      setForgotOpen(false);
+      toast({ title: "Check your email", description: "If that account has a registered email, a reset code has been sent." });
+      navigate("/reset-password", { state: { email: forgotEmail.trim(), role: selectedRole } });
+    } catch (err: any) {
+      toast({ title: "Could not send reset code", description: err.response?.data?.message || "Please try again.", variant: "destructive" });
+    } finally { setForgotLoading(false); }
   };
 
   // ── Signup handlers ──────────────────────────────────────────
@@ -183,6 +206,11 @@ export default function Login() {
                   maxLength={255}
                 />
               </div>
+              <div className="flex justify-end">
+                <button type="button" onClick={openForgotPassword} className="text-xs font-medium text-primary hover:underline">
+                  Forgot password?
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -288,35 +316,35 @@ export default function Login() {
           {signupStep === 1 ? (
             <form onSubmit={handleSignupSubmit} className="space-y-3 mt-2">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">School Name</label>
-                <Input placeholder="e.g. Lincoln Academy" value={signupForm.schoolName} onChange={e => setSignupForm(f => ({ ...f, schoolName: e.target.value }))} required maxLength={100} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-school-name" className="text-xs font-medium text-muted-foreground">School Name</label>
+                <Input id="signup-school-name" name="organization" autoComplete="organization" placeholder="e.g. Lincoln Academy" value={signupForm.schoolName} onChange={e => setSignupForm(f => ({ ...f, schoolName: e.target.value }))} required maxLength={100} className="border-[#FFE8D6]" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">School Address</label>
-                <Input placeholder="Full address" value={signupForm.schoolAddress} onChange={e => setSignupForm(f => ({ ...f, schoolAddress: e.target.value }))} required maxLength={200} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-school-address" className="text-xs font-medium text-muted-foreground">School Address</label>
+                <Input id="signup-school-address" name="street-address" autoComplete="street-address" placeholder="Full address" value={signupForm.schoolAddress} onChange={e => setSignupForm(f => ({ ...f, schoolAddress: e.target.value }))} required maxLength={200} className="border-[#FFE8D6]" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">School Phone</label>
-                <Input placeholder="+1 234 567 8900" value={signupForm.schoolPhone} onChange={e => setSignupForm(f => ({ ...f, schoolPhone: e.target.value }))} required maxLength={20} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-school-phone" className="text-xs font-medium text-muted-foreground">School Phone</label>
+                <Input id="signup-school-phone" name="school-phone" autoComplete="tel" type="tel" placeholder="+1 234 567 8900" value={signupForm.schoolPhone} onChange={e => setSignupForm(f => ({ ...f, schoolPhone: e.target.value }))} required maxLength={20} className="border-[#FFE8D6]" />
               </div>
               <div className="border-t border-border pt-3 mt-1">
                 <p className="text-xs font-semibold text-muted-foreground mb-2 uppercase tracking-wider">Admin Account</p>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Your Name</label>
-                <Input placeholder="Full name" value={signupForm.name} onChange={e => setSignupForm(f => ({ ...f, name: e.target.value }))} required maxLength={100} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-admin-name" className="text-xs font-medium text-muted-foreground">Your Name</label>
+                <Input id="signup-admin-name" name="name" autoComplete="name" placeholder="Full name" value={signupForm.name} onChange={e => setSignupForm(f => ({ ...f, name: e.target.value }))} required maxLength={100} className="border-[#FFE8D6]" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Email</label>
-                <Input type="email" placeholder="admin@school.com" value={signupForm.email} onChange={e => setSignupForm(f => ({ ...f, email: e.target.value }))} required maxLength={255} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-admin-email" className="text-xs font-medium text-muted-foreground">Email</label>
+                <Input id="signup-admin-email" name="email" autoComplete="email" type="email" placeholder="admin@school.com" value={signupForm.email} onChange={e => setSignupForm(f => ({ ...f, email: e.target.value }))} required maxLength={255} className="border-[#FFE8D6]" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Password</label>
-                <Input type="password" placeholder="Min. 8 characters" value={signupForm.password} onChange={e => setSignupForm(f => ({ ...f, password: e.target.value }))} required minLength={8} maxLength={100} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-admin-password" className="text-xs font-medium text-muted-foreground">Password</label>
+                <Input id="signup-admin-password" name="new-password" autoComplete="new-password" type="password" placeholder="10+ characters with upper, lower, and a number" value={signupForm.password} onChange={e => setSignupForm(f => ({ ...f, password: e.target.value }))} required minLength={10} maxLength={100} className="border-[#FFE8D6]" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Phone</label>
-                <Input placeholder="+1 234 567 8900" value={signupForm.phone} onChange={e => setSignupForm(f => ({ ...f, phone: e.target.value }))} required maxLength={20} className="border-[#FFE8D6]" />
+                <label htmlFor="signup-admin-phone" className="text-xs font-medium text-muted-foreground">Phone</label>
+                <Input id="signup-admin-phone" name="tel" autoComplete="tel" type="tel" placeholder="+1 234 567 8900" value={signupForm.phone} onChange={e => setSignupForm(f => ({ ...f, phone: e.target.value }))} required maxLength={20} className="border-[#FFE8D6]" />
               </div>
               <Button type="submit" className="w-full btn-gradient border-0 mt-2" disabled={signupLoading}>
                 {signupLoading ? "Registering…" : "Register School"}
@@ -339,6 +367,29 @@ export default function Login() {
               </button>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Password reset dialog */}
+      <Dialog open={forgotOpen} onOpenChange={(open) => {
+        setForgotOpen(open);
+      }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle className="font-heading">Reset your password</DialogTitle></DialogHeader>
+          <form onSubmit={handleForgotRequest} className="space-y-4 mt-2">
+            <p className="text-sm text-muted-foreground">We’ll send a one-time reset code to the email registered with your account.</p>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Account type</label>
+              <p className="text-sm font-medium text-foreground">{currentRole.label}</p>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="reset-email" className="text-xs font-medium text-muted-foreground">Registered email</label>
+              <Input id="reset-email" type="email" autoComplete="email" placeholder="you@example.com" value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} required maxLength={255} />
+            </div>
+            <Button type="submit" className="w-full btn-gradient border-0" disabled={forgotLoading}>
+              {forgotLoading ? "Sending code…" : "Send reset code"}
+            </Button>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

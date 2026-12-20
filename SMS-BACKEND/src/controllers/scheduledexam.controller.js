@@ -1,12 +1,26 @@
 const ScheduledExam = require("../models/ScheduledExam");
 const ExamSubject   = require("../models/ExamSubject");
 const Teacher       = require("../models/Teacher");
+const Class         = require("../models/Class");
+const Subject       = require("../models/Subject");
 
 const withPopulate = (q) => q.populate("classId", "name section");
 
-const teacherClassIds = async (teacherId) => {
-  const t = await Teacher.findById(teacherId).populate("assignedClasses", "_id");
+const teacherClassIds = async (teacherId, schoolId) => {
+  const t = await Teacher.findOne({ _id: teacherId, school: schoolId }).populate("assignedClasses", "_id");
   return (t?.assignedClasses ?? []).map((c) => c._id.toString());
+};
+
+const canAccessExam = async (req, exam) => {
+  if (req.userRole === "schooladmin") return true;
+  const ids = await teacherClassIds(req.user._id, req.schoolId);
+  return ids.includes(String(exam.classId?._id || exam.classId));
+};
+
+const validSubjectIds = async (subjectRows, schoolId) => {
+  const ids = [...new Set(subjectRows.map((s) => String(s.subjectId || "")))];
+  if (ids.length !== subjectRows.length) return false;
+  return (await Subject.countDocuments({ _id: { $in: ids }, school: schoolId })) === ids.length;
 };
 
 // ── CREATE EXAM + EXAM SUBJECTS ───────────────────────────────────────────────
@@ -26,8 +40,13 @@ exports.createExam = async (req, res) => {
         message: "At least one subject with date, totalMarks and duration is required.",
       });
 
+    const cls = await Class.findOne({ _id: classId, school: req.schoolId });
+    if (!cls) return res.status(400).json({ success: false, message: "Select a class from this school." });
+    if (!await validSubjectIds(subjects, req.schoolId))
+      return res.status(400).json({ success: false, message: "Select valid subjects from this school." });
+
     if (req.userRole === "teacher") {
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(classId.toString()))
         return res.status(403).json({ success: false, message: "You can only create exams for your assigned classes." });
     }
@@ -61,7 +80,7 @@ exports.getExams = async (req, res) => {
     const query = { school: req.schoolId };
 
     if (req.userRole === "teacher") {
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (ids.length === 0) return res.json({ success: true, data: [] });
       query.classId = { $in: ids };
     } else {
@@ -82,8 +101,9 @@ exports.getExam = async (req, res) => {
       ScheduledExam.findOne({ _id: req.params.id, school: req.schoolId })
     );
     if (!exam) return res.status(404).json({ success: false, message: "Exam not found." });
+    if (!await canAccessExam(req, exam)) return res.status(403).json({ success: false, message: "Access denied." });
 
-    const subjects = await ExamSubject.find({ examId: exam._id })
+    const subjects = await ExamSubject.find({ examId: exam._id, school: req.schoolId })
       .populate("subjectId", "name code")
       .sort({ date: 1 });
 
@@ -101,18 +121,24 @@ exports.updateExam = async (req, res) => {
     if (req.userRole === "teacher") {
       const existing = await ScheduledExam.findOne({ _id: req.params.id, school: req.schoolId });
       if (!existing) return res.status(404).json({ success: false, message: "Exam not found." });
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(existing.classId.toString()))
         return res.status(403).json({ success: false, message: "Access denied." });
-      if (classId && !ids.includes(classId.toString()))
-        return res.status(403).json({ success: false, message: "You can only assign exams to your classes." });
     }
+
+    const targetClassId = classId || (await ScheduledExam.findOne({ _id: req.params.id, school: req.schoolId }).select("classId"))?.classId;
+    if (!targetClassId || !await Class.exists({ _id: targetClassId, school: req.schoolId }))
+      return res.status(400).json({ success: false, message: "Select a class from this school." });
+    if (req.userRole === "teacher" && !(await teacherClassIds(req.user._id, req.schoolId)).includes(String(targetClassId)))
+      return res.status(403).json({ success: false, message: "You can only assign exams to your classes." });
+    if (Array.isArray(subjects) && subjects.length && !await validSubjectIds(subjects, req.schoolId))
+      return res.status(400).json({ success: false, message: "Select valid subjects from this school." });
 
     const exam = await withPopulate(
       ScheduledExam.findOneAndUpdate(
         { _id: req.params.id, school: req.schoolId },
         { title, classId, examType, startDate, endDate, description, status },
-        { new: true }
+        { returnDocument: "after" }
       )
     );
     if (!exam) return res.status(404).json({ success: false, message: "Exam not found." });
@@ -145,7 +171,7 @@ exports.deleteExam = async (req, res) => {
     if (req.userRole === "teacher") {
       const existing = await ScheduledExam.findOne({ _id: req.params.id, school: req.schoolId });
       if (!existing) return res.status(404).json({ success: false, message: "Exam not found." });
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(existing.classId.toString()))
         return res.status(403).json({ success: false, message: "Access denied." });
     }
@@ -165,7 +191,10 @@ exports.deleteExam = async (req, res) => {
 // ── GET SUBJECTS FOR ONE EXAM ─────────────────────────────────────────────────
 exports.getExamSubjects = async (req, res) => {
   try {
-    const subjects = await ExamSubject.find({ examId: req.params.id })
+    const exam = await ScheduledExam.findOne({ _id: req.params.id, school: req.schoolId });
+    if (!exam) return res.status(404).json({ success: false, message: "Exam not found." });
+    if (!await canAccessExam(req, exam)) return res.status(403).json({ success: false, message: "Access denied." });
+    const subjects = await ExamSubject.find({ examId: exam._id, school: req.schoolId })
       .populate("subjectId", "name code")
       .sort({ date: 1 });
     res.json({ success: true, data: subjects });

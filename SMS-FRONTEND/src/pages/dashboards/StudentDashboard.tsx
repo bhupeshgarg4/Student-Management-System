@@ -131,8 +131,11 @@ export default function StudentDashboard() {
   useEffect(() => {
     api.get("/notices")
       .then(res => {
-        const raw = res.data?.notices || res.data?.data || (Array.isArray(res.data) ? res.data : []);
-        setNotices(raw.slice(0, 4));
+        const candidates = [res.data?.notices, res.data?.data?.notices, res.data?.data, res.data];
+        const raw = candidates.find((value): value is any[] => Array.isArray(value) && value.length > 0)
+          || candidates.find((value): value is any[] => Array.isArray(value))
+          || [];
+        setNotices(raw.filter((notice) => notice && typeof notice === "object").slice(0, 4));
       })
       .catch(() => {})
       .finally(() => setNoticesLoading(false));

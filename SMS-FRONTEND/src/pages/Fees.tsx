@@ -24,6 +24,7 @@ interface PaymentDoc   {
   feeStructure: { _id: string; title: string; class: string; amount: number } | null
   title: string; amount: number; paidAmount: number
   dueDate: string; paidDate: string | null
+  createdAt?: string
   status: "paid" | "pending" | "partial" | "overdue"
   paymentMode: "cash" | "online" | "cheque" | "dd"
   receiptNo: string | null; remarks: string

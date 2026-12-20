@@ -1,18 +1,19 @@
 import axios from "axios";
 
-const api = axios.create({ baseURL: "https://school-management-system-lk10.onrender.com/api" });
-
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("eduflow_token");
-  if (token) config.headers.Authorization = `Bearer ${token}`;
-  return config;
+const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "/api"),
+  withCredentials: true,
+  headers: { "X-Requested-With": "XMLHttpRequest" },
 });
 
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
-      localStorage.removeItem("eduflow_token");
+    const url = err.config?.url || "";
+    const isAuthRequest = url.includes("/auth/");
+    // Only force-logout/redirect when an already-authenticated session expires,
+    // NOT on login attempts — otherwise a failed login reloads the whole page.
+    if (err.response?.status === 401 && !isAuthRequest) {
       localStorage.removeItem("eduflow_user");
       window.location.href = "/login";
     }

@@ -23,9 +23,10 @@ export interface Student {
   section: string;
   rollNumber: string;
   attendance: number;
-  feeStatus: "paid" | "pending" | "overdue";
+  feeStatus: "paid" | "pending" | "partial" | "overdue" | "clear";
   avatar: string;
   parentName: string;
+  parentEmail?: string;
   parentPhone: string;
   email: string;
   address: string;

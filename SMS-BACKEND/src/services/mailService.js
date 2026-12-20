@@ -1,13 +1,18 @@
 const nodemailer = require("nodemailer");
 
-const transporter = nodemailer.createTransport({
-  host: process.env.EMAIL_HOST || "smtp.gmail.com",
-  port: 587, secure: false,
-  auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
-});
-
 const sendMail = async (to, subject, html) => {
-  if (!process.env.EMAIL_USER) { console.log("[Mail skipped]"); return; }
+  const user = process.env.EMAIL_USER?.trim();
+  const pass = process.env.EMAIL_PASS?.trim();
+  if (!user || !pass) throw new Error("Email delivery is not configured. Set EMAIL_USER and EMAIL_PASS in the backend environment.");
+  if (!to || typeof to !== "string") throw new Error("A valid recipient email is required.");
+
+  const port = Number(process.env.EMAIL_PORT || 587);
+  const transporter = nodemailer.createTransport({
+    host: process.env.EMAIL_HOST || "smtp.gmail.com",
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
   await transporter.sendMail({ from: '"School SMS" <' + process.env.EMAIL_USER + '>', to, subject, html });
 };
 

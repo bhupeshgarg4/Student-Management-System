@@ -10,6 +10,7 @@ export interface AuthUser {
   avatar?: string;
   schoolName?: string;
   schoolCode?: string;
+  school?: { _id?: string; schoolName?: string; schoolCode?: string } | string;
   class?: string;
   section?: string;
 }
@@ -28,20 +29,24 @@ function normalizeRole(role: string): UserRole {
   return role as UserRole;
 }
 
-async function tryEndpoint(endpoint: string, body: object): Promise<{ success: boolean; token?: string; user?: AuthUser } | null> {
+async function tryEndpoint(endpoint: string, body: object): Promise<{ success: boolean; user?: AuthUser; error?: string } | null> {
   try {
     const res = await api.post(endpoint, body);
     if (res.data?.success) {
-      return { success: true, token: res.data.token, user: res.data.user };
+      return { success: true, user: res.data.user };
     }
-    return null;
-  } catch {
-    return null;
+    return { success: false, error: res.data?.message };
+  } catch (err: any) {
+    // Network / no-response error → let caller decide (return null)
+    if (!err?.response) return null;
+    return { success: false, error: err.response?.data?.message };
   }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(() => {
+    // Remove any JWT left behind by earlier localStorage-based sessions.
+    localStorage.removeItem("eduflow_token");
     const stored = localStorage.getItem("eduflow_user");
     if (stored) {
       try { return JSON.parse(stored); } catch { return null; }
@@ -54,32 +59,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { success: false, error: "Credentials are required." };
     }
 
-    const storeUser = (token: string, apiUser: AuthUser) => {
+    const storeUser = (apiUser: AuthUser) => {
       const normalized: AuthUser = { ...apiUser, role: normalizeRole(apiUser.role) };
-      localStorage.setItem("eduflow_token", token);
       localStorage.setItem("eduflow_user", JSON.stringify(normalized));
       setUser(normalized);
     };
 
+    const NETWORK_ERR = "Could not reach the server. Please check your connection and try again.";
+
     if (role === "school_admin" || role === "schooladmin") {
       const res = await tryEndpoint("/auth/admin/login", { email: identifier, password });
-      if (res?.success && res.token && res.user) { storeUser(res.token, res.user); return { success: true }; }
-      return { success: false, error: "Invalid admin credentials." };
+      if (res?.success && res.user) { storeUser(res.user); return { success: true }; }
+      return { success: false, error: res?.error ?? NETWORK_ERR };
     }
     if (role === "teacher") {
       const res = await tryEndpoint("/auth/teacher/login", { email: identifier, password });
-      if (res?.success && res.token && res.user) { storeUser(res.token, res.user); return { success: true }; }
-      return { success: false, error: "Invalid teacher credentials." };
+      if (res?.success && res.user) { storeUser(res.user); return { success: true }; }
+      return { success: false, error: res?.error ?? NETWORK_ERR };
     }
     if (role === "student") {
       const res = await tryEndpoint("/auth/student/login", { studentId: identifier, password });
-      if (res?.success && res.token && res.user) { storeUser(res.token, res.user); return { success: true }; }
-      return { success: false, error: "Invalid student credentials." };
+      if (res?.success && res.user) { storeUser(res.user); return { success: true }; }
+      return { success: false, error: res?.error ?? NETWORK_ERR };
     }
     if (role === "parent") {
       const res = await tryEndpoint("/auth/parent/login", { email: identifier, password });
-      if (res?.success && res.token && res.user) { storeUser(res.token, res.user); return { success: true }; }
-      return { success: false, error: "Invalid parent credentials." };
+      if (res?.success && res.user) { storeUser(res.user); return { success: true }; }
+      return { success: false, error: res?.error ?? NETWORK_ERR };
     }
 
     // No role hint — try all endpoints in sequence
@@ -91,8 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ];
     for (const attempt of attempts) {
       const res = await tryEndpoint(attempt.url, attempt.body);
-      if (res?.success && res.token && res.user) {
-        storeUser(res.token, res.user);
+      if (res?.success && res.user) {
+        storeUser(res.user);
         return { success: true };
       }
     }
@@ -102,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     setUser(null);
     localStorage.removeItem("eduflow_user");
-    localStorage.removeItem("eduflow_token");
+    void api.post("/auth/logout").catch(() => {});
   }, []);
 
   return (

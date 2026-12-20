@@ -1,5 +1,6 @@
 const Subject = require("../models/Subject");
 const Class   = require("../models/Class");
+const Teacher = require("../models/Teacher");
 
 // ── GET SUBJECTS FOR STUDENT'S OWN CLASS ─────────────────────────────────────
 exports.getMyClassSubjects = async (req, res) => {
@@ -8,7 +9,7 @@ exports.getMyClassSubjects = async (req, res) => {
       name:    req.user.class,
       section: (req.user.section || "").toUpperCase(),
       school:  req.schoolId,
-    }).populate("assignedSubjects", "name code");
+    }).populate({ path: "assignedSubjects", select: "name code", match: { school: req.schoolId } });
     res.json({ success: true, data: cls?.assignedSubjects || [] });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -19,9 +20,11 @@ exports.getMyClassSubjects = async (req, res) => {
 exports.getSubjectsByClass = async (req, res) => {
   try {
     const cls = await Class.findOne({ _id: req.params.classId, school: req.schoolId })
-      .populate("assignedSubjects", "name code description");
+      .populate({ path: "assignedSubjects", select: "name code description", match: { school: req.schoolId } });
     if (!cls)
       return res.status(404).json({ success: false, message: "Class not found." });
+    if (req.userRole === "teacher" && !await Teacher.exists({ _id: req.user._id, school: req.schoolId, assignedClasses: cls._id }))
+      return res.status(403).json({ success: false, message: "Access denied." });
     res.json({ success: true, data: cls.assignedSubjects || [] });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -88,7 +91,7 @@ exports.updateSubject = async (req, res) => {
     const subject = await Subject.findOneAndUpdate(
       { _id: req.params.id, school: req.schoolId },
       update,
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
     if (!subject)
       return res.status(404).json({ success: false, message: "Subject not found." });
@@ -132,8 +135,12 @@ exports.assignToClass = async (req, res) => {
     if (!cls)
       return res.status(404).json({ success: false, message: "Class not found." });
 
-    await Class.findByIdAndUpdate(classId, {
-      $addToSet: { assignedSubjects: { $each: subjectIds } },
+    const uniqueSubjectIds = [...new Set(subjectIds.map(String))];
+    if (uniqueSubjectIds.length !== subjectIds.length || await Subject.countDocuments({ _id: { $in: uniqueSubjectIds }, school: req.schoolId }) !== uniqueSubjectIds.length)
+      return res.status(400).json({ success: false, message: "Subjects must be unique and belong to this school." });
+
+    await Class.updateOne({ _id: classId, school: req.schoolId }, {
+      $addToSet: { assignedSubjects: { $each: uniqueSubjectIds } },
     });
 
     res.json({ success: true, message: "Subjects assigned to class." });
@@ -150,14 +157,25 @@ exports.bulkAssign = async (req, res) => {
         !Array.isArray(subjectIds) || subjectIds.length === 0)
       return res.status(400).json({ success: false, message: "classIds[] and subjectIds[] are required." });
 
+    const uniqueClassIds = [...new Set(classIds.map(String))];
+    const uniqueSubjectIds = [...new Set(subjectIds.map(String))];
+    if (uniqueClassIds.length !== classIds.length || uniqueSubjectIds.length !== subjectIds.length)
+      return res.status(400).json({ success: false, message: "Class and subject IDs must not contain duplicates." });
+    const [classCount, subjectCount] = await Promise.all([
+      Class.countDocuments({ _id: { $in: uniqueClassIds }, school: req.schoolId }),
+      Subject.countDocuments({ _id: { $in: uniqueSubjectIds }, school: req.schoolId }),
+    ]);
+    if (classCount !== uniqueClassIds.length || subjectCount !== uniqueSubjectIds.length)
+      return res.status(400).json({ success: false, message: "All classes and subjects must belong to this school." });
+
     await Class.updateMany(
-      { _id: { $in: classIds }, school: req.schoolId },
-      { $addToSet: { assignedSubjects: { $each: subjectIds } } }
+      { _id: { $in: uniqueClassIds }, school: req.schoolId },
+      { $addToSet: { assignedSubjects: { $each: uniqueSubjectIds } } }
     );
 
     res.json({
       success: true,
-      message: `${subjectIds.length} subject(s) assigned to ${classIds.length} class(es).`,
+      message: `${uniqueSubjectIds.length} subject(s) assigned to ${uniqueClassIds.length} class(es).`,
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -174,8 +192,10 @@ exports.unassignFromClass = async (req, res) => {
     const cls = await Class.findOne({ _id: classId, school: req.schoolId });
     if (!cls)
       return res.status(404).json({ success: false, message: "Class not found." });
+    if (!await Subject.exists({ _id: subjectId, school: req.schoolId }))
+      return res.status(404).json({ success: false, message: "Subject not found." });
 
-    await Class.findByIdAndUpdate(classId, {
+    await Class.updateOne({ _id: classId, school: req.schoolId }, {
       $pull: { assignedSubjects: subjectId },
     });
 
@@ -189,7 +209,7 @@ exports.unassignFromClass = async (req, res) => {
 exports.getAssignments = async (req, res) => {
   try {
     const classes = await Class.find({ school: req.schoolId })
-      .populate("assignedSubjects", "name code description")
+      .populate({ path: "assignedSubjects", select: "name code description", match: { school: req.schoolId } })
       .select("name section assignedSubjects")
       .sort({ name: 1, section: 1 });
 

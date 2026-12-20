@@ -15,7 +15,7 @@ interface TeacherModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   teacher?: (Teacher & { assignedClasses?: ClassOption[] }) | null;
-  onSave: (teacher: Partial<Teacher> & { classIds?: string[] }) => void;
+  onSave: (teacher: Partial<Teacher> & { classIds?: string[] }) => void | Promise<void>;
 }
 
 export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherModalProps) {
@@ -37,6 +37,7 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
   const [selectedIds,    setSelectedIds]    = useState<string[]>(
     teacher?.assignedClasses?.map((c) => c._id) || []
   );
+  const [saving, setSaving] = useState(false);
 
   // Reset form when teacher prop changes
   useEffect(() => {
@@ -78,22 +79,28 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim() || !form.subject.trim() || !form.email.trim()) {
       toast({ title: "Validation Error", description: "Name, subject, and email are required.", variant: "destructive" });
       return;
     }
-    onSave({
-      ...form,
-      id: teacher?.id || `t${Date.now()}`,
-      classIds: selectedIds,
-      classes: teacher?.classes || [],
-      avatar: teacher?.avatar || "",
-      joinDate: teacher?.joinDate || new Date().toISOString().split("T")[0],
-    });
-    onOpenChange(false);
-    toast({ title: isEdit ? "Teacher Updated" : "Teacher Added", description: `${form.name} has been ${isEdit ? "updated" : "added"} successfully.` });
+    setSaving(true);
+    try {
+      await onSave({
+        ...form,
+        id: teacher?.id || `t${Date.now()}`,
+        classIds: selectedIds,
+        classes: teacher?.classes || [],
+        avatar: teacher?.avatar || "",
+        joinDate: teacher?.joinDate || new Date().toISOString().split("T")[0],
+      });
+      onOpenChange(false);
+    } catch {
+      // The page shows the API error; keep this dialog open so the user can correct it.
+    } finally {
+      setSaving(false);
+    }
   };
 
   const update = (key: string, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
@@ -198,8 +205,8 @@ export function TeacherModal({ open, onOpenChange, teacher, onSave }: TeacherMod
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" className="btn-gradient border-0">{isEdit ? "Update" : "Add Teacher"}</Button>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+            <Button type="submit" className="btn-gradient border-0" disabled={saving}>{saving ? "Saving…" : isEdit ? "Update" : "Add Teacher"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -36,7 +36,7 @@ const resultSchema = new mongoose.Schema({
   publishedAt:     { type: Date },
 }, { timestamps: true });
 
-resultSchema.pre("save", function (next) {
+resultSchema.pre("save", function () {
   this.percentage = Math.round((this.marksObtained / this.totalMarks) * 100);
   this.isPassed   = this.marksObtained >= (this.totalMarks * 0.33);
   const p = this.percentage;
@@ -47,7 +47,6 @@ resultSchema.pre("save", function (next) {
   else if (p >= 50) this.grade = "C";
   else if (p >= 33) this.grade = "D";
   else this.grade = "F";
-  next();
 });
 
 exports.Exam   = mongoose.model("Exam", examSchema);

@@ -88,13 +88,17 @@ function StudentAttendanceView() {
             <ChevronRight className="h-4 w-4 text-muted-foreground cursor-pointer hover:text-foreground transition-colors"
               onClick={() => setMonth((m) => m === 12 ? 1 : m + 1)} />
           </div>
-          <span className={`text-sm font-semibold px-3 py-1.5 rounded-lg border ${
-            pct >= 75 ? "bg-green-50 text-green-700 border-green-200" :
-            pct >= 50 ? "bg-amber-50 text-amber-700 border-amber-200" :
-            "bg-red-50 text-destructive border-red-200"
-          }`}>
-            {pct}% {pct < 75 && "⚠ Below 75%"}
-          </span>
+          {loading ? (
+            <span className="text-sm font-medium text-muted-foreground">Loading attendance…</span>
+          ) : (
+            <span className={`text-sm font-semibold px-3 py-1.5 rounded-lg border ${
+              pct >= 75 ? "bg-green-50 text-green-700 border-green-200" :
+              pct >= 50 ? "bg-amber-50 text-amber-700 border-amber-200" :
+              "bg-red-50 text-destructive border-red-200"
+            }`}>
+              {pct}% {pct < 75 && "⚠ Below 75%"}
+            </span>
+          )}
         </div>
 
         {loading ? (

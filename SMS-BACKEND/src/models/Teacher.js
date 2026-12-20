@@ -27,6 +27,7 @@ const teacherSchema = new mongoose.Schema({
   name:          { type: String, required: true, trim: true },
   email:         { type: String, required: true, unique: true, lowercase: true },
   password:      { type: String, required: true, minlength: 6 },
+  passwordChangedAt: { type: Date, default: null },
   phone:         { type: String, default: "" },
   teacherId:     { type: String, unique: true },
   school:        { type: mongoose.Schema.Types.ObjectId, ref: "Admin", required: true },
@@ -42,18 +43,18 @@ const teacherSchema = new mongoose.Schema({
   isVerified:    { type: Boolean, default: true },
   resetOTP:      { type: String, default: null },
   resetOTPExpire:{ type: Date, default: null },
+  resetOTPAttempts: { type: Number, default: 0 },
   // Gamification
   badges:        [{ type: String }],
   points:        { type: Number, default: 0 },
 }, { timestamps: true });
 
-teacherSchema.pre("save", async function (next) {
+teacherSchema.pre("save", async function () {
   if (!this.teacherId) {
     const count = await mongoose.model("Teacher").countDocuments();
     const year = new Date().getFullYear();
     this.teacherId = "TCH-" + year + "-" + String(count + 1).padStart(4, "0");
   }
-  next();
 });
 
 teacherSchema.methods.comparePassword = function (p) { return bcrypt.compare(p, this.password); };

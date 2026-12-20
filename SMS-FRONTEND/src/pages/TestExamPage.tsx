@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -1327,7 +1327,7 @@ export default function TestExamPage() {
                           const isLoadingSubs = loadingExamSubjects.has(exam._id);
                           const subs = examSubjectsMap[exam._id] ?? [];
                           return (
-                            <>
+                            <Fragment key={exam._id}>
                               <TableRow key={exam._id} className="cursor-pointer" onClick={() => toggleExpandExam(exam._id)}>
                                 <TableCell className="pr-0">
                                   {isLoadingSubs
@@ -1393,7 +1393,7 @@ export default function TestExamPage() {
                                   </TableCell>
                                 </TableRow>
                               )}
-                            </>
+                            </Fragment>
                           );
                         })}
                       </TableBody>

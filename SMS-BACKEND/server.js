@@ -1,20 +1,29 @@
 require("dotenv").config();
 const express    = require("express");
 const cors       = require("cors");
-const rateLimit  = require("express-rate-limit");
 const http       = require("http");
-const path       = require("path");
 const { Server } = require("socket.io");
 const connectDB  = require("./src/config/connectdb");
+const { getJwtSecret } = require("./src/utils/helpers");
+const { tenantContext, installTenantScoping } = require("./src/middleware/tenantScope");
+const createMongoRateLimit = require("./src/middleware/mongoRateLimit");
+installTenantScoping();
 
 const app    = express();
+app.disable("x-powered-by");
 const server = http.createServer(app);
 const PORT   = process.env.PORT || 5000;
+const isProduction = process.env.NODE_ENV === "production";
+app.set("trust proxy", isProduction ? 1 : false);
+const clientOrigin = (process.env.CLIENT_URL || (isProduction ? "" : "http://localhost:8080")).replace(/\/$/, "");
+if (!clientOrigin || clientOrigin === "*") throw new Error("Set CLIENT_URL to the exact trusted frontend origin.");
+if (isProduction && !clientOrigin.startsWith("https://")) throw new Error("CLIENT_URL must use HTTPS in production.");
+getJwtSecret();
 
 // ── SOCKET.IO SETUP ──────────────────────────────────────────
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL || "*",
+    origin: clientOrigin,
     methods: ["GET", "POST"],
     credentials: true,
   },
@@ -25,19 +34,38 @@ require("./src/socket/chatSocket")(io);
 app.use((req, _res, next) => { req.io = io; next(); });
 
 // ── MIDDLEWARE ───────────────────────────────────────────────
-const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 200 });
+// The app makes several API calls per page. A low per-IP global ceiling blocks
+// an entire school sharing one network, so keep a broad abuse ceiling here and
+// leave strict per-role budgets to the auth route limiters.
+const limiter = createMongoRateLimit({ scope: "global", windowMs: 15 * 60 * 1000, limit: 2000 });
 app.use(limiter);
-app.use(cors({ origin: process.env.CLIENT_URL || "*", credentials: true }));
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true }));
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
-
+app.use(cors({ origin: clientOrigin, credentials: true, methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allowedHeaders: ["Content-Type", "X-Requested-With"] }));
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  if (isProduction) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  next();
+});
+app.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    if (req.get("origin") !== clientOrigin || req.get("x-requested-with") !== "XMLHttpRequest")
+      return res.status(403).json({ success: false, message: "Request origin check failed." });
+  }
+  next();
+});
+app.use((req, res, next) => tenantContext.run({ schoolId: null }, next));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 app.get("/", (_req, res) =>
   res.json({ success: true, message: "School Management API Running" })
 );
 
 // ── EXISTING ROUTES (unchanged) ──────────────────────────────
 app.use("/api/auth",         require("./src/routes/auth.routes"));
+app.use("/api/search",       require("./src/routes/search.routes"));
 app.use("/api/admin",        require("./src/routes/admin.routes"));
 app.use("/api/teachers",     require("./src/routes/teacher.routes"));
 app.use("/api/students",     require("./src/routes/student.routes"));
@@ -79,12 +107,18 @@ app.use("/api/progress",        require("./src/routes/progress.routes"));
 app.use((_req, res) => res.status(404).json({ success: false, message: "Route not found" }));
 app.use((err, _req, res, _next) => {
   console.error("Error:", err.message);
-  res.status(err.statusCode || 500).json({ success: false, message: err.message || "Internal server error" });
+  const status = err.statusCode || (err.name === "MulterError" || err.message?.startsWith("File type not allowed") ? 400 : 500);
+  res.status(status).json({ success: false, message: status >= 500 && isProduction ? "Internal server error" : err.message || "Internal server error" });
 });
 
 // ── START ────────────────────────────────────────────────────
-server.listen(PORT, async () => {
-  await connectDB();
+connectDB().then(async () => {
+  await createMongoRateLimit.ensureStoreIndexes();
+  server.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
   console.log(`Socket.io ready for real-time chat`);
+  });
+}).catch((error) => {
+  console.error("Startup failed:", error.message);
+  process.exit(1);
 });

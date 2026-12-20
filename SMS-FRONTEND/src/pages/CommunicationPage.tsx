@@ -492,6 +492,7 @@ export default function CommunicationPage() {
                       value={newMessage}
                       onChange={(e) => handleInputChange(e.target.value)}
                       onKeyDown={handleKeyDown}
+                      maxLength={2000}
                       className="min-h-[40px] max-h-[80px] resize-none"
                       rows={1}
                     />

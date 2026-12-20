@@ -1,4 +1,5 @@
 const jwt      = require("jsonwebtoken");
+const { getJwtSecret } = require("../utils/helpers");
 const Admin    = require("../models/Admin");
 const Teacher  = require("../models/Teacher");
 const Student  = require("../models/Student");
@@ -12,19 +13,25 @@ const roleModelMap = { schooladmin: Admin, teacher: Teacher, student: Student, p
 const onlineUsers = new Map();
 
 module.exports = (io) => {
+  const trustedOrigin = (process.env.CLIENT_URL || "http://localhost:8080").replace(/\/$/, "");
 
   // ── AUTHENTICATE SOCKET ────────────────────────────────────
   io.use(async (socket, next) => {
     try {
-      const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+      const origin = socket.handshake.headers.origin;
+      if (origin && origin !== trustedOrigin) return next(new Error("Untrusted origin"));
+      const cookie = (socket.handshake.headers.cookie || "").split(";").map((part) => part.trim()).find((part) => part.startsWith("sms_session="));
+      const token = cookie ? decodeURIComponent(cookie.slice("sms_session=".length)) : null;
       if (!token) return next(new Error("Authentication required"));
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || "SECRET_KEY");
+      const decoded = jwt.verify(token, getJwtSecret());
       const Model = roleModelMap[decoded.role];
       if (!Model) return next(new Error("Invalid role"));
 
-      const user = await Model.findById(decoded.id).select("-password");
+      const user = await Model.findById(decoded.id).select("-password -otp -otpExpire -otpAttempts -resetOTP -resetOTPExpire -resetOTPAttempts");
       if (!user || !user.isActive) return next(new Error("User not found or inactive"));
+      if (user.passwordChangedAt && decoded.iat * 1000 < user.passwordChangedAt.getTime())
+        return next(new Error("Session expired. Please login again."));
 
       socket.user     = user;
       socket.userRole = decoded.role;
@@ -55,10 +62,11 @@ module.exports = (io) => {
     io.to(`school:${schoolId}`).emit("user:online", { userId });
 
     // ── JOIN CONVERSATION ROOM ─────────────────────────────
-    socket.on("chat:join", async ({ conversationId }) => {
+    socket.on("chat:join", async ({ conversationId } = {}) => {
       try {
         const conv = await Conversation.findOne({
           _id: conversationId,
+          school: schoolId,
           "participants.userId": socket.user._id,
         });
         if (!conv) return socket.emit("error", { message: "Conversation not found" });
@@ -71,15 +79,22 @@ module.exports = (io) => {
     });
 
     // ── LEAVE CONVERSATION ROOM ────────────────────────────
-    socket.on("chat:leave", ({ conversationId }) => {
-      socket.leave(`conv:${conversationId}`);
+    socket.on("chat:leave", async ({ conversationId } = {}) => {
+      try {
+        const allowed = await Conversation.exists({ _id: conversationId, school: schoolId, "participants.userId": socket.user._id });
+        if (allowed) socket.leave(`conv:${conversationId}`);
+      } catch {}
     });
 
     // ── SEND MESSAGE (real-time) ───────────────────────────
-    socket.on("chat:send", async ({ conversationId, text }, ack) => {
+    socket.on("chat:send", async ({ conversationId, text } = {}, ack) => {
       try {
-        if (!text || !text.trim()) {
-          if (ack) ack({ success: false, error: "Empty message" });
+        if (typeof text !== "string" || !text.trim()) {
+          if (ack) ack({ success: false, error: "Message text required" });
+          return;
+        }
+        if (text.length > 2000) {
+          if (ack) ack({ success: false, error: "Message is too long" });
           return;
         }
 
@@ -128,7 +143,7 @@ module.exports = (io) => {
           };
         }
 
-        await Conversation.updateOne({ _id: conversationId }, updateQuery);
+        await Conversation.updateOne({ _id: conversationId, school: schoolId }, updateQuery);
 
         const payload = {
           id: message._id,
@@ -166,30 +181,33 @@ module.exports = (io) => {
     });
 
     // ── TYPING INDICATOR ──────────────────────────────────
-    socket.on("chat:typing", ({ conversationId }) => {
-      socket.to(`conv:${conversationId}`).emit("chat:typing", {
-        conversationId,
-        userId,
-        name: socket.user.name,
-      });
+    socket.on("chat:typing", async ({ conversationId } = {}) => {
+      try {
+        const allowed = await Conversation.exists({ _id: conversationId, school: schoolId, "participants.userId": socket.user._id });
+        if (!allowed) return;
+        socket.to(`conv:${conversationId}`).emit("chat:typing", { conversationId, userId, name: socket.user.name });
+      } catch {}
     });
 
-    socket.on("chat:stopTyping", ({ conversationId }) => {
-      socket.to(`conv:${conversationId}`).emit("chat:stopTyping", {
-        conversationId,
-        userId,
-      });
+    socket.on("chat:stopTyping", async ({ conversationId } = {}) => {
+      try {
+        const allowed = await Conversation.exists({ _id: conversationId, school: schoolId, "participants.userId": socket.user._id });
+        if (!allowed) return;
+        socket.to(`conv:${conversationId}`).emit("chat:stopTyping", { conversationId, userId });
+      } catch {}
     });
 
     // ── MARK READ ─────────────────────────────────────────
-    socket.on("chat:markRead", async ({ conversationId }) => {
+    socket.on("chat:markRead", async ({ conversationId } = {}) => {
       try {
+        const conversation = await Conversation.findOne({ _id: conversationId, school: schoolId, "participants.userId": socket.user._id });
+        if (!conversation) return;
         await Message.updateMany(
-          { conversation: conversationId, sender: { $ne: socket.user._id }, read: false },
+          { conversation: conversationId, school: schoolId, sender: { $ne: socket.user._id }, read: false },
           { $set: { read: true, readAt: new Date() } }
         );
         await Conversation.updateOne(
-          { _id: conversationId, "participants.userId": socket.user._id },
+          { _id: conversationId, school: schoolId, "participants.userId": socket.user._id },
           { $set: { "participants.$.unread": 0 } }
         );
         // Tell the sender their messages were read

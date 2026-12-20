@@ -121,8 +121,8 @@ export function StudentModal({ open, onOpenChange, student, onSave, classOptions
               <Input value={form.name} onChange={e => update("name", e.target.value)} placeholder="Student name" maxLength={100} required />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium text-foreground">Email</label>
-              <Input value={form.email} onChange={e => update("email", e.target.value)} placeholder="Email" type="email" maxLength={255} />
+              <label className="text-sm font-medium text-foreground">Student email *</label>
+              <Input value={form.email} onChange={e => update("email", e.target.value)} placeholder="Student's registered email" type="email" maxLength={255} required />
             </div>
 
             <div className="col-span-2 space-y-1.5">

@@ -7,5 +7,5 @@ router.post("/books",           restrictTo("schooladmin","teacher"), checkPermis
 router.get("/books",            c.getBooks);
 router.post("/issue",           restrictTo("schooladmin","teacher"), checkPermission("canManageLibrary"), c.issueBook);
 router.put("/return/:id",       restrictTo("schooladmin","teacher"), checkPermission("canManageLibrary"), c.returnBook);
-router.get("/issued",           restrictTo("schooladmin","teacher"), c.getIssuedBooks);
+router.get("/issued",           restrictTo("schooladmin","teacher"), checkPermission("canManageLibrary"), c.getIssuedBooks);
 module.exports = router;

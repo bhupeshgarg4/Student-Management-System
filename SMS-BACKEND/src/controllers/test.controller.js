@@ -1,12 +1,19 @@
 const Test    = require("../models/Test");
 const Teacher = require("../models/Teacher");
+const Class   = require("../models/Class");
+const Subject = require("../models/Subject");
 
 const withPopulate = (q) =>
   q.populate("classId", "name section").populate("subjectId", "name code");
 
-const teacherClassIds = async (teacherId) => {
-  const t = await Teacher.findById(teacherId).populate("assignedClasses", "_id");
+const teacherClassIds = async (teacherId, schoolId) => {
+  const t = await Teacher.findOne({ _id: teacherId, school: schoolId }).populate("assignedClasses", "_id");
   return (t?.assignedClasses ?? []).map((c) => c._id.toString());
+};
+
+const canTeacherAccessTest = async (teacherId, schoolId, test) => {
+  const ids = await teacherClassIds(teacherId, schoolId);
+  return ids.includes(String(test.classId?._id || test.classId));
 };
 
 // ── CREATE ────────────────────────────────────────────────────────────────────
@@ -19,8 +26,12 @@ exports.createTest = async (req, res) => {
         message: "title, classId, subjectId, date, totalMarks and duration are required.",
       });
 
+    const cls = await Class.findOne({ _id: classId, school: req.schoolId });
+    const subject = await Subject.findOne({ _id: subjectId, school: req.schoolId });
+    if (!cls || !subject) return res.status(400).json({ success: false, message: "Select a class and subject from this school." });
+
     if (req.userRole === "teacher") {
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(classId.toString()))
         return res.status(403).json({ success: false, message: "You can only create tests for your assigned classes." });
     }
@@ -43,7 +54,7 @@ exports.getTests = async (req, res) => {
     const query = { school: req.schoolId };
 
     if (req.userRole === "teacher") {
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (ids.length === 0) return res.json({ success: true, data: [] });
       query.classId = { $in: ids };
     } else {
@@ -66,6 +77,8 @@ exports.getTest = async (req, res) => {
       Test.findOne({ _id: req.params.id, school: req.schoolId })
     );
     if (!test) return res.status(404).json({ success: false, message: "Test not found." });
+    if (req.userRole === "teacher" && !await canTeacherAccessTest(req.user._id, req.schoolId, test))
+      return res.status(403).json({ success: false, message: "Access denied." });
     res.json({ success: true, data: test });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -80,18 +93,24 @@ exports.updateTest = async (req, res) => {
     if (req.userRole === "teacher") {
       const existing = await Test.findOne({ _id: req.params.id, school: req.schoolId });
       if (!existing) return res.status(404).json({ success: false, message: "Test not found." });
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(existing.classId.toString()))
         return res.status(403).json({ success: false, message: "Access denied." });
       if (classId && !ids.includes(classId.toString()))
         return res.status(403).json({ success: false, message: "You can only assign tests to your classes." });
     }
 
+    const targetClassId = classId || (await Test.findOne({ _id: req.params.id, school: req.schoolId }).select("classId"))?.classId;
+    if (targetClassId && !await Class.exists({ _id: targetClassId, school: req.schoolId }))
+      return res.status(400).json({ success: false, message: "Select a class from this school." });
+    if (subjectId && !await Subject.exists({ _id: subjectId, school: req.schoolId }))
+      return res.status(400).json({ success: false, message: "Select a subject from this school." });
+
     const test = await withPopulate(
       Test.findOneAndUpdate(
         { _id: req.params.id, school: req.schoolId },
         { title, classId, subjectId, date, totalMarks, duration, description, status },
-        { new: true, runValidators: true }
+        { returnDocument: "after", runValidators: true }
       )
     );
     if (!test) return res.status(404).json({ success: false, message: "Test not found." });
@@ -107,7 +126,7 @@ exports.deleteTest = async (req, res) => {
     if (req.userRole === "teacher") {
       const existing = await Test.findOne({ _id: req.params.id, school: req.schoolId });
       if (!existing) return res.status(404).json({ success: false, message: "Test not found." });
-      const ids = await teacherClassIds(req.user._id);
+      const ids = await teacherClassIds(req.user._id, req.schoolId);
       if (!ids.includes(existing.classId.toString()))
         return res.status(403).json({ success: false, message: "Access denied." });
     }

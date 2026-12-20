@@ -1,6 +1,8 @@
 const AttendanceRecord = require("../models/AttendanceRecord");
 const { Result }       = require("../models/Exam");
 const Student          = require("../models/Student");
+const Parent           = require("../models/Parent");
+const Teacher          = require("../models/Teacher");
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
@@ -21,9 +23,21 @@ function pctToGpa(pct) {
 exports.getStudentProgress = async (req, res) => {
   try {
     const studentId = req.params.studentId || req.user._id;
+    const student = await Student.findOne({ _id: studentId, school: req.schoolId }).select("class section parent");
+    if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (req.userRole === "parent") {
+      const parent = await Parent.exists({ _id: req.user._id, students: student._id, school: req.schoolId });
+      if (!parent) return res.status(403).json({ success: false, message: "Access denied." });
+    }
+    if (req.userRole === "teacher") {
+      const teacher = await Teacher.exists({ _id: req.user._id, school: req.schoolId, assignedClasses: { $in: await require("../models/Class").find({ school: req.schoolId, name: student.class, section: student.section }).distinct("_id") } });
+      if (!teacher) return res.status(403).json({ success: false, message: "Access denied." });
+    }
 
     // ── 1. Exam Results ──────────────────────────────────────────
-    const results = await Result.find({ student: studentId })
+    const resultQuery = { student: studentId, school: req.schoolId };
+    if (req.userRole === "student" || req.userRole === "parent") resultQuery.isPublished = true;
+    const results = await Result.find(resultQuery)
       .populate("exam", "title subject examType totalMarks date createdBy")
       .populate({ path: "exam", populate: { path: "createdBy", select: "name" } })
       .sort({ createdAt: -1 });
@@ -67,7 +81,7 @@ exports.getStudentProgress = async (req, res) => {
     // ── 2. Attendance monthly trend ──────────────────────────────
     const year = new Date().getFullYear();
     const attRecords = await AttendanceRecord.find({
-      studentId,
+      studentId, school: req.schoolId,
       date: { $gte: new Date(year, 0, 1), $lte: new Date(year, 11, 31, 23, 59, 59) },
     });
 
@@ -89,7 +103,6 @@ exports.getStudentProgress = async (req, res) => {
     // ── 3. Class rank ────────────────────────────────────────────
     let rank = "—";
     if (results.length > 0) {
-      const student = await Student.findById(studentId);
       if (student?.class && student?.section) {
         const classmates = await Student.find({
           school:  req.schoolId,
@@ -101,7 +114,7 @@ exports.getStudentProgress = async (req, res) => {
         const cmIds = classmates.map((s) => s._id);
         // Get avg percentage for each classmate
         const cmResults = await Result.aggregate([
-          { $match: { student: { $in: cmIds } } },
+          { $match: { student: { $in: cmIds }, school: req.schoolId, isPublished: true } },
           { $group: { _id: "$student", avg: { $avg: "$percentage" } } },
         ]);
 

@@ -21,7 +21,7 @@ exports.updateSchoolProfile = async (req, res) => {
     const { schoolName, schoolAddress, schoolPhone, schoolEmail, website, logo, name, phone } = req.body;
     const admin = await Admin.findByIdAndUpdate(req.user._id,
       { schoolName, schoolAddress, schoolPhone, schoolEmail, website, logo, name, phone },
-      { new: true, runValidators: true }).select("-password");
+      { returnDocument: "after", runValidators: true }).select("-password");
     res.json({ success: true, message: "Profile updated.", data: admin });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -67,14 +67,14 @@ exports.getAllTeachers = async (req, res) => {
     const query = { school: req.user._id };
     if (isActive !== undefined) query.isActive = isActive === "true";
     if (search) query.$or = [{ name: { $regex: search, $options: "i" } }, { email: { $regex: search, $options: "i" } }, { teacherId: { $regex: search, $options: "i" } }];
-    const teachers = await Teacher.find(query).select("-password").populate("assignedClasses", "name section").sort({ createdAt: -1 });
+    const teachers = await Teacher.find(query).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts").populate("assignedClasses", "name section").sort({ createdAt: -1 });
     res.json({ success: true, count: teachers.length, data: teachers });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
 exports.getTeacher = async (req, res) => {
   try {
-    const teacher = await Teacher.findOne({ _id: req.params.id, school: req.user._id }).select("-password");
+    const teacher = await Teacher.findOne({ _id: req.params.id, school: req.user._id }).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts");
     if (!teacher) return res.status(404).json({ success: false, message: "Teacher not found." });
     res.json({ success: true, data: teacher });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -92,7 +92,9 @@ exports.updateTeacher = async (req, res) => {
         updateData.assignedClasses = [];
         updateData.classes = [];
       } else {
-        const clsDocs = await Class.find({ _id: { $in: classIds }, school: req.user._id });
+      const clsDocs = await Class.find({ _id: { $in: classIds }, school: req.user._id });
+      if (clsDocs.length !== new Set(classIds.map(String)).size)
+        return res.status(400).json({ success: false, message: "All assigned classes must belong to this school." });
         updateData.assignedClasses = clsDocs.map((c) => c._id);
         updateData.classes = clsDocs.map((c) => `${c.name}-${c.section}`);
       }
@@ -103,8 +105,8 @@ exports.updateTeacher = async (req, res) => {
     const teacher = await Teacher.findOneAndUpdate(
       { _id: req.params.id, school: req.user._id },
       updateData,
-      { new: true }
-    ).select("-password").populate("assignedClasses", "name section");
+      { returnDocument: "after" }
+    ).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts").populate("assignedClasses", "name section");
     if (!teacher) return res.status(404).json({ success: false, message: "Teacher not found." });
 
     res.json({ success: true, message: "Teacher updated.", data: teacher });
@@ -139,7 +141,7 @@ exports.assignClassToTeacher = async (req, res) => {
     teacher.classes         = clsDocs.map((c) => `${c.name}-${c.section}`);
     await teacher.save();
 
-    const populated = await Teacher.findById(teacher._id).populate("assignedClasses", "name section").select("-password");
+    const populated = await Teacher.findById(teacher._id).populate("assignedClasses", "name section").select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts");
     res.json({ success: true, message: "Classes assigned.", data: populated });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -148,10 +150,16 @@ exports.assignClassToTeacher = async (req, res) => {
 exports.updateTeacherPermissions = async (req, res) => {
   try {
     const { permissions } = req.body;
+    if (!permissions || typeof permissions !== "object" || Array.isArray(permissions))
+      return res.status(400).json({ success: false, message: "permissions must be an object." });
+    const permissionKeys = Object.keys(Teacher.schema.path("permissions").schema.paths).filter((key) => key !== "_id");
+    const invalidKeys = Object.keys(permissions).filter((key) => !permissionKeys.includes(key));
+    if (invalidKeys.length || Object.values(permissions).some((value) => typeof value !== "boolean"))
+      return res.status(400).json({ success: false, message: "Permission names and values are invalid." });
     const teacher = await Teacher.findOneAndUpdate(
       { _id: req.params.id, school: req.user._id },
       { permissions },
-      { new: true }).select("-password");
+      { returnDocument: "after" }).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts");
     if (!teacher) return res.status(404).json({ success: false, message: "Teacher not found." });
     res.json({ success: true, message: "Permissions updated.", data: teacher });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -162,12 +170,18 @@ exports.createStudent = async (req, res) => {
   try {
     const { name, email, phone, studentClass, section, rollNumber, dateOfBirth, gender, address, bloodGroup,
             classTeacher, parentName, parentEmail, parentPhone, parentRelation } = req.body;
-    if (!name || !studentClass) return res.status(400).json({ success: false, message: "Name and class required." });
+    if (!name || !studentClass || !email) return res.status(400).json({ success: false, message: "Name, class, and student email are required." });
+
+    const studentSection = String(section || "").toUpperCase();
+    const schoolClass = await Class.findOne({ school: req.user._id, name: studentClass, section: studentSection });
+    if (!schoolClass) return res.status(400).json({ success: false, message: "Select a class and section from this school." });
+    if (classTeacher && !await Teacher.exists({ _id: classTeacher, school: req.user._id }))
+      return res.status(400).json({ success: false, message: "Class teacher must belong to this school." });
 
     const rawPassword = generatePassword();
     const student = await Student.create({
       name, email: email || null, phone: phone || "",
-      class: studentClass, section: section || "", rollNumber: rollNumber || "",
+      class: studentClass, section: studentSection, rollNumber: rollNumber || "",
       dateOfBirth: dateOfBirth || null, gender: gender || "male",
       address: address || "", bloodGroup: bloodGroup || "",
       password: await hashPassword(rawPassword),
@@ -176,27 +190,36 @@ exports.createStudent = async (req, res) => {
 
     // Create parent if details provided
     let parent = null;
-    console.log("[createStudent] parentName:", parentName, "| parentEmail:", parentEmail);
+    const emailWarnings = [];
     if (parentName && parentEmail) {
       const parentRawPass = generatePassword();
-      const existingParent = await Parent.findOne({ email: parentEmail });
-      console.log("[createStudent] existingParent found:", !!existingParent);
+      const normalizedParentEmail = String(parentEmail).trim().toLowerCase();
+      const existingParent = await Parent.findOne({ email: normalizedParentEmail });
       if (existingParent) {
-        existingParent.students.push(student._id);
-        await existingParent.save();
+        if (existingParent.school?.toString() !== req.user._id.toString()) {
+          await student.deleteOne();
+          return res.status(409).json({ success: false, message: "That parent email is already registered to another school." });
+        }
+        if (!existingParent.students.some((id) => id.toString() === student._id.toString())) {
+          existingParent.students.push(student._id);
+          await existingParent.save();
+        }
         parent = existingParent;
+        emailWarnings.push("This parent account already existed, so no new password was sent. The parent can use Forgot password to receive a reset code.");
         console.log("[createStudent] Parent already exists → no email sent");
       } else {
         parent = await Parent.create({
-          name: parentName, email: parentEmail, phone: parentPhone || "",
+          name: parentName, email: normalizedParentEmail, phone: parentPhone || "",
           relation: parentRelation || "father", school: req.user._id,
           students: [student._id], password: await hashPassword(parentRawPass),
         });
         try {
-          await sendCredentialsMail(parentEmail, { name: parentName, userId: "PARENT", email: parentEmail, password: parentRawPass });
-          console.log("[createStudent] Parent email sent to:", parentEmail);
+          await sendCredentialsMail(normalizedParentEmail, { name: parentName, userId: "PARENT", email: normalizedParentEmail, password: parentRawPass });
         }
-        catch (e) { console.log("Parent mail error:", e.message); }
+        catch (e) {
+          console.error("[Mail delivery failed] Parent credentials:", e.message);
+          emailWarnings.push("The parent account was created, but its credentials email could not be delivered. Check backend email settings, then ask the parent to use Forgot password.");
+        }
       }
       student.parent = parent._id;
       await student.save();
@@ -206,12 +229,15 @@ exports.createStudent = async (req, res) => {
 
     if (email) {
       try { await sendCredentialsMail(email, { name, userId: student.studentId, email, password: rawPassword }); }
-      catch (e) { console.log("Student mail error:", e.message); }
+      catch (e) {
+        console.error("[Mail delivery failed] Student credentials:", e.message);
+        emailWarnings.push("The student account was created, but its credentials email could not be delivered. Check backend email settings.");
+      }
     }
 
     res.status(201).json({ success: true, message: "Student created successfully.",
       data: { ...student.toObject(), password: undefined }, tempPassword: rawPassword,
-      parent: parent ? { ...parent.toObject(), password: undefined } : null });
+      parent: parent ? { ...parent.toObject(), password: undefined } : null, emailWarnings });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
@@ -219,17 +245,27 @@ exports.getAllStudents = async (req, res) => {
   try {
     const { search, studentClass, section, isActive } = req.query;
     const query = { school: req.schoolId };
+    const filters = [];
     if (isActive !== undefined) query.isActive = isActive === "true";
     if (studentClass) query.class = studentClass;
     if (section) query.section = section;
-    if (search) query.$or = [
+    if (search) filters.push({ $or: [
       { name: { $regex: search, $options: "i" } },
       { studentId: { $regex: search, $options: "i" } },
       { rollNumber: { $regex: search, $options: "i" } },
-    ];
+    ] });
+
+    if (req.userRole === "teacher") {
+      const teacher = await Teacher.findOne({ _id: req.user._id, school: req.schoolId })
+        .populate({ path: "assignedClasses", select: "name section", match: { school: req.schoolId } });
+      const classFilters = (teacher?.assignedClasses || []).map(c => ({ class: c.name, section: c.section }));
+      if (classFilters.length === 0) return res.json({ success: true, count: 0, data: [] });
+      filters.push({ $or: classFilters });
+    }
+    if (filters.length) query.$and = filters;
 
     const [students, feePayments, feeStructures, attendanceDocs] = await Promise.all([
-      Student.find(query).select("-password")
+      Student.find(query).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts")
         .populate("classTeacher", "name teacherId")
         .populate("parent", "name email phone")
         .sort({ class: 1, rollNumber: 1 }),
@@ -287,8 +323,15 @@ exports.getAllStudents = async (req, res) => {
 exports.getStudent = async (req, res) => {
   try {
     const student = await Student.findOne({ _id: req.params.id, school: req.schoolId })
-      .select("-password").populate("classTeacher", "name teacherId email").populate("parent");
+      .select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts")
+      .populate("classTeacher", "name teacherId email").populate("parent", "name email phone relation");
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (req.userRole === "teacher") {
+      const teacher = await Teacher.findOne({ _id: req.user._id, school: req.schoolId })
+        .populate({ path: "assignedClasses", select: "name section", match: { school: req.schoolId } });
+      const canView = (teacher?.assignedClasses || []).some(c => c.name === student.class && String(c.section).toLowerCase() === String(student.section).toLowerCase());
+      if (!canView) return res.status(403).json({ success: false, message: "Access denied." });
+    }
     res.json({ success: true, data: student });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -298,7 +341,16 @@ exports.updateStudent = async (req, res) => {
     const allowed = ["name","phone","class","section","rollNumber","dateOfBirth","gender","address","bloodGroup","classTeacher","isActive","photo"];
     const updates = {};
     allowed.forEach(k => { if (req.body[k] !== undefined) updates[k] = req.body[k]; });
-    const student = await Student.findOneAndUpdate({ _id: req.params.id, school: req.user._id }, updates, { new: true }).select("-password");
+    const current = await Student.findOne({ _id: req.params.id, school: req.user._id }).select("class section");
+    if (!current) return res.status(404).json({ success: false, message: "Student not found." });
+    const nextClass = updates.class ?? current.class;
+    const nextSection = String(updates.section ?? current.section ?? "").toUpperCase();
+    if ((updates.class !== undefined || updates.section !== undefined) && !await Class.exists({ school: req.user._id, name: nextClass, section: nextSection }))
+      return res.status(400).json({ success: false, message: "Select a class and section from this school." });
+    if (updates.classTeacher && !await Teacher.exists({ _id: updates.classTeacher, school: req.user._id }))
+      return res.status(400).json({ success: false, message: "Class teacher must belong to this school." });
+    if (updates.section !== undefined) updates.section = nextSection;
+    const student = await Student.findOneAndUpdate({ _id: req.params.id, school: req.user._id }, updates, { returnDocument: "after" }).select("-password -passwordChangedAt -resetOTP -resetOTPExpire -resetOTPAttempts");
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
     res.json({ success: true, message: "Student updated.", data: student });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -319,7 +371,7 @@ exports.updateStudentAIPermission = async (req, res) => {
     const student = await Student.findOneAndUpdate(
       { _id: req.params.id, school: req.user._id },
       { canUseAI: !!canUseAI },
-      { new: true }).select("-password");
+      { returnDocument: "after" }).select("-password");
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
     res.json({ success: true, message: `AI access ${canUseAI ? "granted" : "revoked"}.`, data: student });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -330,6 +382,10 @@ exports.createClass = async (req, res) => {
   try {
     const { name, section, classTeacher, room, subjects } = req.body;
     if (!name || !section) return res.status(400).json({ success: false, message: "Class name and section required." });
+    if (classTeacher && !await Teacher.exists({ _id: classTeacher, school: req.user._id }))
+      return res.status(400).json({ success: false, message: "Class teacher must belong to this school." });
+    if (classTeacher && !await Teacher.exists({ _id: classTeacher, school: req.user._id }))
+      return res.status(400).json({ success: false, message: "Class teacher must belong to this school." });
     const existing = await Class.findOne({ school: req.user._id, name, section });
     if (existing) return res.status(400).json({ success: false, message: "Class already exists." });
     const cls = await Class.create({ name, section, classTeacher: classTeacher || null, room: room || "", subjects: subjects || [], school: req.user._id });
@@ -340,7 +396,12 @@ exports.createClass = async (req, res) => {
 
 exports.getAllClasses = async (req, res) => {
   try {
-    const classes = await Class.find({ school: req.schoolId })
+    const query = { school: req.schoolId };
+    if (req.userRole === "teacher") {
+      const teacher = await Teacher.findOne({ _id: req.user._id, school: req.schoolId }).select("assignedClasses");
+      query._id = { $in: teacher?.assignedClasses || [] };
+    }
+    const classes = await Class.find(query)
       .populate("classTeacher", "name teacherId")
       .sort({ name: 1, section: 1 });
     // Attach real student counts
@@ -355,10 +416,18 @@ exports.getAllClasses = async (req, res) => {
 exports.updateClass = async (req, res) => {
   try {
     const { name, section, classTeacher, room, subjects } = req.body;
+    if (classTeacher && !await Teacher.exists({ _id: classTeacher, school: req.user._id }))
+      return res.status(400).json({ success: false, message: "Class teacher must belong to this school." });
+    const updates = {};
+    if (name !== undefined) updates.name = name;
+    if (section !== undefined) updates.section = section;
+    if (classTeacher !== undefined) updates.classTeacher = classTeacher || null;
+    if (room !== undefined) updates.room = room;
+    if (subjects !== undefined) updates.subjects = subjects;
     const cls = await Class.findOneAndUpdate(
       { _id: req.params.id, school: req.user._id },
-      { name, section, classTeacher: classTeacher || null, room, subjects },
-      { new: true }).populate("classTeacher", "name teacherId");
+      updates,
+      { returnDocument: "after", runValidators: true }).populate("classTeacher", "name teacherId");
     if (!cls) return res.status(404).json({ success: false, message: "Class not found." });
     res.json({ success: true, message: "Class updated.", data: cls });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }

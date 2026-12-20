@@ -88,8 +88,9 @@ const Students = () => {
       } else {
         // createStudent backend expects `studentClass` (not `class`)
         const { class: _c, ...rest } = data;
-        await api.post("/admin/students", { ...rest, studentClass: data.class });
+        const response = await api.post("/admin/students", { ...rest, studentClass: data.class });
         toast.success("Student added.");
+        for (const warning of response.data?.emailWarnings || []) toast.warning(warning);
       }
       fetchStudents();
     } catch (err: any) {

@@ -18,6 +18,15 @@ cp .env.example .env   # Fill your values
 npm run dev
 ```
 
+## Security configuration
+
+- Set `JWT_SECRET` to a private random value (at least 32 characters with 16 distinct characters). For example: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
+- Set `CLIENT_URL` to the exact frontend origin. Local Vite uses `http://localhost:8080`; production must use HTTPS.
+- The browser session uses an HttpOnly cookie. In production, deploy the frontend and API behind HTTPS; ideally route `/api` and `/socket.io` through the same origin. Configure `VITE_API_URL` and `VITE_SOCKET_URL` for other deployments.
+- Request limits use MongoDB's `request_limits` collection and expire by TTL. Keep MongoDB connected and allow TTL index creation.
+- The API scopes Mongoose queries for school-owned models to the authenticated tenant. Keep tenant scoping enabled in API startup and add explicit school checks when introducing new aggregation or raw collection access.
+- Study material uploads are limited to 20 MB and validated by extension plus file signature. Production static hosting should serve the provided `SMS-FRONTEND/public/_headers` rules (or equivalent security headers).
+
 ---
 
 ## API Routes Reference

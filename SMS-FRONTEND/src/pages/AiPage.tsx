@@ -33,6 +33,8 @@ interface QuizQuestion {
 interface TutorMessage { role: "user" | "ai"; text: string }
 interface RcSubject    { id: string; name: string; marks: string; total: string }
 
+const getAiErrorMessage = (error: any, fallback: string) => error?.response?.data?.message || fallback;
+
 const TOOLS: { id: Tool; label: string; icon: React.ComponentType<{ className?: string }>; roles: string[] }[] = [
   // Student tools
   { id: "tutor",       label: "AI Tutor",             icon: MessageCircle, roles: ["student"] },
@@ -257,8 +259,8 @@ export default function AiPage() {
     try {
       const reply = await aiPost(msg, tutorSubject);
       setTutorMessages((p) => [...p, { role: "ai", text: reply || "I'm here to help!" }]);
-    } catch {
-      toast.error("AI Tutor failed. Please try again.");
+    } catch (error) {
+      toast.error(getAiErrorMessage(error, "AI Tutor failed. Please try again."));
     } finally { setLoading(false); }
   };
 
@@ -268,7 +270,7 @@ export default function AiPage() {
     try {
       const res = await api.post("/ai/generate-quiz", { subject: quizSubject, topic: quizTopic, count: parseInt(quizCount) });
       setQuizResult(res.data?.questions || res.data?.data?.questions || res.data?.data?.quiz || []);
-    } catch { toast.error("Failed to generate quiz."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to generate quiz.")); }
     finally { setLoading(false); }
   };
 
@@ -281,7 +283,7 @@ export default function AiPage() {
         : "";
       const reply = await aiPost(classCtx + hwQuestion, hwSubject || "general");
       setHwSolution({ solution: reply, steps: [] });
-    } catch { toast.error("Failed to get homework help."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to get homework help.")); }
     finally { setLoading(false); }
   };
 
@@ -291,7 +293,7 @@ export default function AiPage() {
     try {
       const res = await api.post("/ai/generate-notice", { topic: noticeType, details: noticeDetails });
       setNoticeResult(res.data?.notice || res.data?.data?.notice || "");
-    } catch { toast.error("Failed to generate notice."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to generate notice.")); }
     finally { setLoading(false); }
   };
 
@@ -315,7 +317,7 @@ export default function AiPage() {
       });
       const reply = res.data?.answer || "";
       setInsightMessages((p) => [...p, { role: "ai", text: reply || "How can I help you?" }]);
-    } catch { toast.error("AI failed to respond."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "AI failed to respond.")); }
     finally { setLoading(false); }
   };
 
@@ -351,7 +353,7 @@ Reply with only the comment text — no heading, no formatting marks.`;
 
       const comment = await aiPost(prompt, "education");
       setRcComment(comment);
-    } catch { toast.error("Failed to generate comment."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to generate comment.")); }
     finally { setLoading(false); }
   };
 
@@ -387,7 +389,7 @@ Write only the complete letter — no extra commentary.`;
 
       const letter = await aiPost(prompt, "school administration");
       setFlLetter(letter);
-    } catch { toast.error("Failed to generate letter."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to generate letter.")); }
     finally { setLoading(false); }
   };
 
@@ -416,7 +418,7 @@ Format with clear headings and bullet points.`;
 
       const plan = await aiPost(prompt, "event planning");
       setEpPlan(plan);
-    } catch { toast.error("Failed to generate event plan."); }
+    } catch (error) { toast.error(getAiErrorMessage(error, "Failed to generate event plan.")); }
     finally { setLoading(false); }
   };
 
@@ -581,7 +583,7 @@ Format with clear headings and bullet points.`;
                       <Select value={quizCount} onValueChange={setQuizCount}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {["3", "5", "10", "15"].map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
+                          {["3", "5", "10"].map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>

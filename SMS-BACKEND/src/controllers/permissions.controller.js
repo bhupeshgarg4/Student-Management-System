@@ -39,7 +39,7 @@ exports.assignPermissions = async (req, res) => {
     const perm = await Permission.findOneAndUpdate(
       { teacher: teacher._id },
       { teacher: teacher._id, school: req.user._id, permissions, assignedBy: req.user._id, updatedAt: new Date() },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     // Sync to Teacher.permissions boolean fields so existing checkPermission middleware works
@@ -57,6 +57,9 @@ exports.getTeacherPermissions = async (req, res) => {
   try {
     let teacherId = req.params.teacherId;
 
+    if (!["schooladmin", "teacher"].includes(req.userRole))
+      return res.status(403).json({ success: false, message: "Access denied." });
+
     // Teacher can only access their own permissions
     if (req.userRole === "teacher") {
       if (req.user._id.toString() !== teacherId)
@@ -67,7 +70,7 @@ exports.getTeacherPermissions = async (req, res) => {
       if (!teacher) return res.status(404).json({ success: false, message: "Teacher not found." });
     }
 
-    const perm = await Permission.findOne({ teacher: teacherId });
+    const perm = await Permission.findOne({ teacher: teacherId, school: req.schoolId });
     res.json({
       success: true,
       data: perm || { teacher: teacherId, permissions: [], assignedBy: null, updatedAt: null },

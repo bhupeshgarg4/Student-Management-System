@@ -37,11 +37,9 @@ export function useChat(options: UseChatOptions) {
   optionsRef.current = options;
 
   useEffect(() => {
-    const token = localStorage.getItem("eduflow_token");
-    if (!token) return;
-
-    const socket = io("http://localhost:5000", {
-      auth: { token },
+    const defaultSocketUrl = import.meta.env.DEV ? "http://localhost:5000" : window.location.origin;
+    const socket = io(import.meta.env.VITE_SOCKET_URL || defaultSocketUrl, {
+      withCredentials: true,
       transports: ["websocket"],
     });
     socketRef.current = socket;

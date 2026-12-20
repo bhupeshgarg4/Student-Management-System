@@ -31,7 +31,9 @@ exports.markAttendance = async (req, res) => {
         section      = assigned[0].section;
       }
     }
-    const attendanceDate = new Date(date);
+    const attendanceDate = date ? new Date(date) : new Date();
+    if (Number.isNaN(attendanceDate.getTime()))
+      return res.status(400).json({ success: false, message: "date must be a valid date." });
     attendanceDate.setHours(0,0,0,0);
 
     const existing = await Attendance.findOne({ school: schoolId, class: studentClass, section: section || "", date: attendanceDate });
@@ -85,7 +87,9 @@ exports.markAttendance = async (req, res) => {
 exports.getAttendanceByDate = async (req, res) => {
   try {
     let { studentClass, section, date } = req.query;
-    const attendanceDate = new Date(date);
+    const attendanceDate = date ? new Date(date) : new Date();
+    if (Number.isNaN(attendanceDate.getTime()))
+      return res.status(400).json({ success: false, message: "date must be a valid date." });
     attendanceDate.setHours(0,0,0,0);
 
     // Teacher: restrict to only their assigned classes
@@ -115,8 +119,19 @@ exports.getAttendanceByDate = async (req, res) => {
 exports.getStudentAttendance = async (req, res) => {
   try {
     const studentId = req.params.studentId || req.user._id;
+    const student = await Student.findOne({ _id: studentId, school: req.schoolId }).select("class section");
+    if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (req.userRole === "parent") {
+      const parent = await Parent.exists({ _id: req.user._id, school: req.schoolId, students: student._id });
+      if (!parent) return res.status(403).json({ success: false, message: "Access denied." });
+    }
+    if (req.userRole === "teacher") {
+      const assigned = await getTeacherClasses(req.user._id);
+      if (!assigned.some((c) => c.name === student.class && c.section === student.section))
+        return res.status(403).json({ success: false, message: "Access denied." });
+    }
     const { month, year } = req.query;
-    const query = { "records.student": studentId };
+    const query = { school: req.schoolId, "records.student": studentId };
     if (month && year) {
       const start = new Date(year, month - 1, 1);
       const end   = new Date(year, month, 0);
@@ -283,7 +298,7 @@ exports.singleAttendance = async (req, res) => {
     const record = await AttendanceRecord.findOneAndUpdate(
       { school: req.schoolId, studentId, date: normalizedDate },
       { $set: { studentId, classId, date: normalizedDate, status, markedBy, school: req.schoolId } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     res.json({ success: true, message: "Attendance saved.", data: record });
@@ -297,13 +312,22 @@ exports.getStudentHistory = async (req, res) => {
     const studentId = req.params.studentId;
     const { month, year } = req.query;
 
+    const student = await Student.findOne({ _id: studentId, school: req.schoolId }).select("class section");
+    if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+
     if (req.userRole === "student" && req.user._id.toString() !== studentId)
       return res.status(403).json({ success: false, message: "Access denied." });
 
     if (req.userRole === "parent") {
-      const parentDoc = await Parent.findById(req.user._id);
+      const parentDoc = await Parent.findOne({ _id: req.user._id, school: req.schoolId });
       const childIds = (parentDoc?.students || []).map(id => id.toString());
       if (!childIds.includes(studentId))
+        return res.status(403).json({ success: false, message: "Access denied." });
+    }
+
+    if (req.userRole === "teacher") {
+      const assigned = await getTeacherClasses(req.user._id);
+      if (!assigned.some(c => c.name === student.class && c.section === student.section))
         return res.status(403).json({ success: false, message: "Access denied." });
     }
 

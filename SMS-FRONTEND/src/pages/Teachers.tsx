@@ -58,19 +58,26 @@ const Teachers = () => {
   );
 
   const handleSave = async (data: Partial<Teacher> & { classIds?: string[] }) => {
+    const payload = {
+      ...data,
+      subjects: data.subject?.trim() ? [data.subject.trim()] : [],
+    };
+    delete (payload as Partial<Teacher> & { classIds?: string[] }).subject;
+
     try {
       if (editTeacher) {
-        await api.put(`/admin/teachers/${editTeacher.id}`, data);
+        await api.put(`/admin/teachers/${editTeacher.id}`, payload);
         toast.success("Teacher updated.");
       } else {
-        await api.post("/admin/teachers", data);
+        await api.post("/admin/teachers", payload);
         toast.success("Teacher added.");
       }
+      setEditTeacher(null);
       fetchTeachers();
-    } catch {
-      toast.error("Failed to save teacher.");
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || "Failed to save teacher.");
+      throw err;
     }
-    setEditTeacher(null);
   };
 
   const handleDelete = async () => {

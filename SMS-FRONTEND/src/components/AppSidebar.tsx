@@ -75,6 +75,10 @@ export function AppSidebar() {
   const collapsed = state === "collapsed";
   const location = useLocation();
   const { user, logout } = useAuth();
+  const schoolName =
+    user?.schoolName ||
+    (typeof user?.school === "object" ? user.school.schoolName : undefined) ||
+    "My School";
 
   const navItems = navByRole[user?.role || "school_admin"];
 
@@ -86,7 +90,7 @@ export function AppSidebar() {
         </div>
         {!collapsed && (
           <div className="flex flex-col">
-            <span className="text-sm font-bold text-gradient tracking-tight font-heading">EduFlow</span>
+            <span className="max-w-[150px] truncate text-sm font-bold text-gradient tracking-tight font-heading" title={schoolName}>{schoolName}</span>
             <span className="text-[11px] text-muted-foreground">{roleLabels[user?.role || "school_admin"]}</span>
           </div>
         )}

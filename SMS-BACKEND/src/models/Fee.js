@@ -28,12 +28,11 @@ const feePaymentSchema = new mongoose.Schema({
   collectedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Teacher", default: null },
 }, { timestamps: true });
 
-feePaymentSchema.pre("save", async function (next) {
+feePaymentSchema.pre("save", async function () {
   if (!this.receiptNo && this.status === "paid") {
     const count = await mongoose.model("FeePayment").countDocuments();
     this.receiptNo = "RCP-" + Date.now() + "-" + String(count + 1).padStart(4, "0");
   }
-  next();
 });
 
 const concessionSchema = new mongoose.Schema({

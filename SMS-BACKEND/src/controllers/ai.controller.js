@@ -1,24 +1,52 @@
 const Groq = require("groq-sdk");
 const Student          = require("../models/Student");
 const Teacher          = require("../models/Teacher");
+const Parent           = require("../models/Parent");
+const Class            = require("../models/Class");
 const Attendance       = require("../models/Attendance");
 const AttendanceRecord = require("../models/AttendanceRecord");
 const { Result }       = require("../models/Exam");
 const { FeePayment }   = require("../models/Fee");
 
+async function assignedClassScopes(req) {
+  const teacher = await Teacher.findOne({ _id: req.user._id, school: req.schoolId })
+    .populate({ path: "assignedClasses", select: "name section", match: { school: req.schoolId } });
+  return (teacher?.assignedClasses || []).map((cls) => ({ class: cls.name, section: cls.section || "" }));
+}
+
+async function teacherCanAccessStudent(req, student) {
+  if (req.userRole !== "teacher") return req.userRole === "schooladmin";
+  const scopes = await assignedClassScopes(req);
+  return scopes.some((scope) => scope.class === student.class &&
+    String(scope.section).toLowerCase() === String(student.section || "").toLowerCase());
+}
+
 const getGroq = () => {
-  if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY not set in .env");
-  return new Groq({ apiKey: process.env.GROQ_API_KEY });
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (!apiKey || apiKey.includes("your_groq_api_key")) throw new Error("GROQ_API_KEY is missing or still has its example value. Configure a valid Groq API key in SMS-BACKEND/.env and restart the backend.");
+  return new Groq({ apiKey });
 };
 
-const chat = async (messages, maxTokens = 1024) => {
+const sendAIError = (res, err) => {
+  const status = err?.status || err?.statusCode;
+  console.error("[AI provider error]", status || "unknown", err?.code || "", err?.message || "Unknown error");
+  if (status === 401 || status === 403) return res.status(503).json({ success: false, message: "The AI provider rejected the configured API key. Check that GROQ_API_KEY is valid and enabled." });
+  if (status === 404 || status === 400) return res.status(503).json({ success: false, message: "The configured AI model is unavailable or the request was rejected. Check GROQ_MODEL and the backend AI configuration." });
+  if (status === 429) return res.status(503).json({ success: false, message: "The AI provider rate limit or quota was reached. Please try again later." });
+  return res.status(503).json({ success: false, message: "The AI provider could not complete the request. Check the backend log for the provider error and try again." });
+};
+
+const chat = async (messages, maxTokens = 1024, responseFormat) => {
   const groq = getGroq();
   const res = await groq.chat.completions.create({
-      model: 'llama-3.3-70b-versatile',
+      model: process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b",
       messages,
-       max_tokens: maxTokens
+       max_tokens: maxTokens,
+       ...(responseFormat ? { response_format: responseFormat } : {}),
        });
-  return res.choices[0].message.content;
+  const content = res.choices?.[0]?.message?.content;
+  if (!content) throw new Error("AI provider returned an empty response.");
+  return content;
 };
 
 
@@ -54,7 +82,7 @@ exports.studyAssistant = async (req, res) => {
     const maxTok = isAdmin ? 2000 : 800;
     const answer = await chat(messages, maxTok);
     res.json({ success: true, answer, subject });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+  } catch (err) { return sendAIError(res, err); }
 };
 
 
@@ -117,8 +145,15 @@ Format: Title, Date, Body (2-3 paragraphs), Closing. Keep it professional and cl
 exports.getStudentRiskAnalysis = async (req, res) => {
   try {
     const schoolId = req.schoolId;
-    const students = await Student.find({ school: schoolId, isActive: true }).select("name studentId class streakDays points badges");
-    const results  = await Result.find({ school: schoolId }).sort({ createdAt: -1 });
+    const studentQuery = { school: schoolId, isActive: true };
+    if (req.userRole === "teacher") {
+      const scopes = await assignedClassScopes(req);
+      if (!scopes.length) return res.json({ success: true, message: "No assigned students to analyze.", atRisk: [], insights: "No students are assigned to this account." });
+      studentQuery.$or = scopes;
+    }
+    const students = await Student.find(studentQuery).select("name studentId class section streakDays points badges");
+    const studentIds = students.map((s) => s._id);
+    const results  = await Result.find({ school: schoolId, student: { $in: studentIds } }).sort({ createdAt: -1 });
     const attendances = await Attendance.find({ school: schoolId }).sort({ date: -1 }).limit(30);
 
     // Build student stats
@@ -151,14 +186,24 @@ Provide: 1) Overall pattern 2) Top 3 recommendations for teachers 3) Parent enga
 // ── AI CLASS HEALTH SCORE ────────────────────────────────────
 exports.getClassHealthScore = async (req, res) => {
   try {
-    const { class: cls } = req.query;
-    const students  = await Student.find({ school: req.schoolId, class: cls, isActive: true });
-    const results   = await Result.find({ school: req.schoolId });
-    const attendances = await Attendance.find({ school: req.schoolId, class: cls });
+    const { class: cls, section } = req.query;
+    if (!cls) return res.status(400).json({ success: false, message: "Class is required." });
+    const studentQuery = { school: req.schoolId, class: cls, isActive: true };
+    if (req.userRole === "teacher") {
+      const scopes = (await assignedClassScopes(req)).filter((scope) => scope.class === cls && (!section || scope.section.toLowerCase() === section.toLowerCase()));
+      if (!scopes.length) return res.status(403).json({ success: false, message: "Access denied." });
+      studentQuery.$or = scopes;
+    } else if (req.userRole === "schooladmin" && section) {
+      studentQuery.section = section;
+    }
+    const students  = await Student.find(studentQuery).select("_id");
+    const studentIds = students.map((s) => s._id.toString());
+    const results   = await Result.find({ school: req.schoolId, student: { $in: students.map((s) => s._id) } });
+    const attendanceQuery = { school: req.schoolId, class: cls };
+    if (section) attendanceQuery.section = section;
+    const attendances = await Attendance.find(attendanceQuery);
 
-    const studentIds = students.map(s => s._id.toString());
-    const classResults = results.filter(r => studentIds.includes(r.student.toString()));
-    const avgMarks = classResults.length > 0 ? Math.round(classResults.reduce((s, r) => s + r.percentage, 0) / classResults.length) : 0;
+    const avgMarks = results.length > 0 ? Math.round(results.reduce((s, r) => s + r.percentage, 0) / results.length) : 0;
 
     let totalPresent = 0, totalRecords = 0;
     attendances.forEach(a => a.records.filter(r => studentIds.includes(r.student.toString())).forEach(r => {
@@ -179,17 +224,39 @@ Give a 2-sentence assessment and one actionable tip for the teacher.`;
 exports.generateQuiz = async (req, res) => {
   try {
     const { subject, topic, class: cls, count } = req.body;
-    const prompt = `Generate ${count || 5} multiple choice questions for:
+    const requestedCount = Number.isInteger(Number(count)) ? Math.min(15, Math.max(1, Number(count))) : 5;
+    const prompt = `Generate exactly ${requestedCount} multiple choice questions for:
 - Subject: ${subject}, Topic: ${topic}, Class: ${cls}
 
-Format as JSON array: [{"question":"...","options":["A)...","B)...","C)...","D)..."],"correct":"A","explanation":"..."}]
-Return ONLY the JSON array, no extra text.`;
+Return one JSON object with this exact structure: {"questions":[{"question":"...","options":["A) ...","B) ...","C) ...","D) ..."],"correct":"A","explanation":"..."}]}. Include exactly ${requestedCount} questions, exactly four options per question, and no text outside the JSON object.`;
 
-    const raw = await chat([{ role: "user", content: prompt }], 1200);
-    let questions;
-    try { questions = JSON.parse(raw.replace(/```json|```/g, "").trim()); }
-    catch { questions = raw; }
-    res.json({ success: true, questions });
+    const quizSchema = {
+      type: "json_schema",
+      json_schema: {
+        name: "school_quiz",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: { questions: { type: "array", items: { type: "object", properties: {
+            question: { type: "string" },
+            options: { type: "array", items: { type: "string" } },
+            correct: { type: "string", enum: ["A", "B", "C", "D"] },
+            explanation: { type: "string" },
+          }, required: ["question", "options", "correct", "explanation"], additionalProperties: false } } },
+          required: ["questions"],
+          additionalProperties: false,
+        },
+      },
+    };
+    const maxTokens = Math.min(10000, 700 + requestedCount * 500);
+    const raw = await chat([{ role: "user", content: prompt }], maxTokens, quizSchema);
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { return res.status(502).json({ success: false, message: "AI returned an unreadable quiz. Please try again." }); }
+    const questions = parsed?.questions;
+    if (!Array.isArray(questions) || questions.length !== requestedCount || questions.some((q) => !q.question || !Array.isArray(q.options) || q.options.length !== 4))
+      return res.status(502).json({ success: false, message: "AI returned an invalid quiz format. Please try again." });
+    res.json({ success: true, questions, count: questions.length });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
@@ -242,10 +309,16 @@ Tips should be actionable, motivating, and India-exam focused.`;
 exports.generateParentSummary = async (req, res) => {
   try {
     const { studentId } = req.params;
-    const student = await Student.findById(studentId);
+    const student = await Student.findOne({ _id: studentId, school: req.schoolId });
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (req.userRole === "parent" && !await Parent.exists({ _id: req.user._id, school: req.schoolId, students: student._id }))
+      return res.status(403).json({ success: false, message: "Access denied." });
+    if (req.userRole === "teacher" && !await teacherCanAccessStudent(req, student))
+      return res.status(403).json({ success: false, message: "Access denied." });
 
-    const results = await Result.find({ student: studentId }).sort({ createdAt: -1 }).limit(5);
+    const resultQuery = { student: studentId, school: req.schoolId };
+    if (req.userRole === "parent") resultQuery.isPublished = true;
+    const results = await Result.find(resultQuery).sort({ createdAt: -1 }).limit(5);
     const avgMarks = results.length > 0 ? Math.round(results.reduce((s, r) => s + r.percentage, 0) / results.length) : null;
 
     const prompt = `Write a friendly weekly progress summary for parents:
@@ -277,10 +350,10 @@ exports.getSchoolContext = async (req, res) => {
       AttendanceRecord.find({ school: schoolId, date: { $gte: monthStart } })
         .select("studentId status"),
       FeePayment.find({ school: schoolId })
-        .populate("student", "name class section")
+        .populate({ path: "student", select: "name class section", match: { school: schoolId } })
         .select("student amount paidAmount status title"),
       Result.find({ school: schoolId, isPublished: true })
-        .populate("student", "name class section")
+        .populate({ path: "student", select: "name class section", match: { school: schoolId } })
         .select("student percentage subject"),
     ]);
 

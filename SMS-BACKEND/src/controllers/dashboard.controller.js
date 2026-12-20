@@ -10,6 +10,14 @@ const Notice     = require("../models/Notice");
 const Homework   = require("../models/Homework");
 const Event      = require("../models/Event");
 
+async function teacherCanAccessStudent(req, student) {
+  if (req.userRole !== "teacher") return true;
+  const teacher = await Teacher.findOne({ _id: req.user._id, school: req.schoolId }).populate("assignedClasses", "name section");
+  return Boolean(teacher?.assignedClasses?.some((c) =>
+    c.name === student.class && (c.section || "").toLowerCase() === (student.section || "").toLowerCase()
+  ));
+}
+
 // ── ADMIN DASHBOARD ──────────────────────────────────────────
 exports.adminDashboard = async (req, res) => {
   try {
@@ -497,6 +505,7 @@ exports.generateTC = async (req, res) => {
     const student = await Student.findOne({ _id: studentId, school: req.schoolId })
       .populate("school", "schoolName schoolCode schoolAddress").populate("classTeacher", "name");
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (!await teacherCanAccessStudent(req, student)) return res.status(403).json({ success: false, message: "Access denied." });
     const tcData = {
       type: "Transfer Certificate",
       studentName: student.name, studentId: student.studentId, class: student.class, section: student.section,
@@ -514,6 +523,7 @@ exports.generateIDCard = async (req, res) => {
     const student = await Student.findOne({ _id: studentId, school: req.schoolId })
       .populate("school", "schoolName schoolCode schoolAddress schoolPhone website logo");
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+    if (!await teacherCanAccessStudent(req, student)) return res.status(403).json({ success: false, message: "Access denied." });
     res.json({ success: true, data: {
       type: "ID Card", studentName: student.name, studentId: student.studentId,
       class: student.class, section: student.section, photo: student.photo,

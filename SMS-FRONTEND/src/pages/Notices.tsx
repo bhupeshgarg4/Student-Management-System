@@ -15,7 +15,7 @@ import { usePermissions } from "@/contexts/PermissionsContext";
 const Notices = () => {
   const { user } = useAuth();
   const { hasPermission } = usePermissions();
-  const canPost = user?.role !== "parent" && (user?.role !== "teacher" || hasPermission("canPostNotice"));
+  const canPost = user?.role === "school_admin" || (user?.role === "teacher" && hasPermission("canPostNotice"));
 
   const [notices, setNotices] = useState<Notice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,7 +27,10 @@ const Notices = () => {
     id: n._id || n.id,
     title: n.title || "Untitled",
     description: n.content || n.description || n.body || "",
-    date: n.date ? new Date(n.date).toISOString().slice(0, 10) : (n.createdAt ? new Date(n.createdAt).toISOString().slice(0, 10) : ""),
+    date: (() => {
+      const parsed = new Date(n.date || n.createdAt || "");
+      return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString().slice(0, 10);
+    })(),
     author: n.postedBy?.name || n.author || n.createdBy?.name || "Admin",
     priority: n.priority || (n.isUrgent ? "high" : "medium"),
   });
@@ -36,8 +39,11 @@ const Notices = () => {
     setLoading(true);
     api.get("/notices")
       .then((res) => {
-        const raw = res.data?.notices || res.data?.data || (Array.isArray(res.data) ? res.data : []);
-        setNotices(raw.map(normalizeNotice));
+        const candidates = [res.data?.notices, res.data?.data?.notices, res.data?.data, res.data];
+        const raw = candidates.find((value): value is any[] => Array.isArray(value) && value.length > 0)
+          || candidates.find((value): value is any[] => Array.isArray(value))
+          || [];
+        setNotices(raw.filter((notice) => notice && typeof notice === "object").map(normalizeNotice));
       })
       .catch(() => toast.error("Failed to load notices."))
       .finally(() => setLoading(false));

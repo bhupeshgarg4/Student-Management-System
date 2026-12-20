@@ -6,6 +6,37 @@ const Admin        = require("../models/Admin");
 const Class        = require("../models/Class");
 const Parent       = require("../models/Parent");
 
+async function canStartConversation(user, userRole, schoolId, targetUserId, targetRole) {
+  if (!targetUserId || String(targetUserId) === String(user._id)) return false;
+  if (userRole === "schooladmin") {
+    if (targetRole === "teacher") return Boolean(await Teacher.exists({ _id: targetUserId, school: schoolId }));
+    if (targetRole === "student") return Boolean(await Student.exists({ _id: targetUserId, school: schoolId }));
+    if (targetRole === "parent") return Boolean(await Parent.exists({ _id: targetUserId, school: schoolId }));
+    return false;
+  }
+  if (targetRole === "schooladmin") return String(targetUserId) === String(schoolId);
+  if (userRole === "student" && targetRole === "teacher") {
+    const teacher = await Teacher.findOne({ _id: targetUserId, school: schoolId }).select("_id");
+    if (!teacher) return false;
+    if (user.classTeacher && String(user.classTeacher) === String(targetUserId)) return true;
+    const cls = await Class.findOne({ school: schoolId, name: user.class, section: String(user.section || "").toUpperCase() }).select("_id");
+    return Boolean(cls && await Teacher.exists({ _id: targetUserId, school: schoolId, assignedClasses: cls._id }));
+  }
+  if (userRole === "teacher" && targetRole === "student") {
+    const student = await Student.findOne({ _id: targetUserId, school: schoolId }).select("class section");
+    if (!student) return false;
+    const cls = await Class.findOne({ school: schoolId, name: student.class, section: String(student.section || "").toUpperCase() }).select("_id");
+    return Boolean(cls && await Teacher.exists({ _id: user._id, school: schoolId, assignedClasses: cls._id }));
+  }
+  if (userRole === "parent" && targetRole === "teacher") {
+    const parent = await Parent.findOne({ _id: user._id, school: schoolId })
+      .populate({ path: "students", select: "classTeacher", match: { school: schoolId } });
+    const teacherIds = (parent?.students || []).map((student) => String(student.classTeacher || ""));
+    return teacherIds.includes(String(targetUserId)) && Boolean(await Teacher.exists({ _id: targetUserId, school: schoolId }));
+  }
+  return false;
+}
+
 // ── Helper: enrich contact list with existing conversation data ──
 async function enrichWithConversations(contacts, userId, schoolId) {
   return Promise.all(
@@ -50,8 +81,7 @@ exports.getContacts = async (req, res) => {
 
       if (myClass) {
         // Primary: Class document lookup (section normalised to uppercase)
-        const classQuery = { school: schoolId, name: myClass };
-        if (mySection) classQuery.section = mySection;
+        const classQuery = { school: schoolId, name: myClass, section: mySection };
         const matchingClasses = await Class.find(classQuery).select("_id");
         const classIds = matchingClasses.map((c) => c._id);
 
@@ -66,14 +96,14 @@ exports.getContacts = async (req, res) => {
         // Fallback: populate assignedClasses and filter by name (handles name-format mismatches)
         if (teachers.length === 0) {
           const allTeachers = await Teacher.find({ school: schoolId, isActive: true })
-            .populate("assignedClasses", "name section")
+            .populate({ path: "assignedClasses", select: "name section", match: { school: schoolId } })
             .select("name email subjects designation photo assignedClasses");
 
           teachers = allTeachers.filter((t) =>
             (t.assignedClasses || []).some((c) => {
               if (!c || !c.name) return false;
               const nameMatch = c.name.trim().toLowerCase() === myClass.toLowerCase();
-              const sectionMatch = !mySection || (c.section || "").trim().toUpperCase() === mySection;
+              const sectionMatch = (c.section || "").trim().toUpperCase() === mySection;
               return nameMatch && sectionMatch;
             })
           );
@@ -112,8 +142,8 @@ exports.getContacts = async (req, res) => {
 
     } else if (userRole === "teacher") {
       // Populate teacher's assignedClasses to get name + section
-      const teacherDoc = await Teacher.findById(user._id)
-        .populate("assignedClasses", "name section");
+      const teacherDoc = await Teacher.findOne({ _id: user._id, school: schoolId })
+        .populate({ path: "assignedClasses", select: "name section", match: { school: schoolId } });
       const assignedClasses = teacherDoc?.assignedClasses || [];
 
       let students = [];
@@ -168,8 +198,8 @@ exports.getContacts = async (req, res) => {
       ];
 
     } else if (userRole === "parent") {
-      const parentDoc = await Parent.findById(user._id)
-        .populate("students", "class section classTeacher school");
+      const parentDoc = await Parent.findOne({ _id: user._id, school: schoolId })
+        .populate({ path: "students", select: "class section classTeacher school", match: { school: schoolId } });
 
       // Collect class teacher IDs from all children
       const teacherIdSet = new Set();
@@ -225,37 +255,8 @@ exports.getOrCreateConversation = async (req, res) => {
     if (!targetUserId || !targetRole)
       return res.status(400).json({ success: false, message: "targetUserId and targetRole required." });
 
-    // Students can only start conversations with their class teachers or admin
-    if (userRole === "student" && targetRole === "teacher") {
-      const myClass   = (user.class   || "").trim();
-      const mySection = (user.section || "").trim().toUpperCase();
-
-      const classQuery = { school: schoolId, name: myClass };
-      if (mySection) classQuery.section = mySection;
-      const matchingClasses = await Class.find(classQuery).select("_id");
-      const classIds = matchingClasses.map((c) => c._id.toString());
-
-      const targetTeacher = await Teacher.findOne({ _id: targetUserId, school: schoolId })
-        .populate("assignedClasses", "name section");
-
-      if (!targetTeacher)
-        return res.status(404).json({ success: false, message: "Teacher not found." });
-
-      const isDirectClassTeacher = user.classTeacher &&
-        user.classTeacher.toString() === targetUserId.toString();
-
-      const isAssignedTeacher =
-        classIds.length > 0
-          ? targetTeacher.assignedClasses.some((c) => classIds.includes(c._id?.toString()))
-          : targetTeacher.assignedClasses.some((c) => {
-              if (!c || !c.name) return false;
-              return c.name.trim().toLowerCase() === myClass.toLowerCase() &&
-                (!mySection || (c.section || "").toUpperCase() === mySection);
-            });
-
-      if (!isDirectClassTeacher && !isAssignedTeacher)
-        return res.status(403).json({ success: false, message: "You can only chat with teachers assigned to your class." });
-    }
+    if (!await canStartConversation(user, userRole, schoolId, targetUserId, targetRole))
+      return res.status(403).json({ success: false, message: "You cannot start a conversation with this user." });
 
     let conversation = await Conversation.findOne({
       school: schoolId,
@@ -270,7 +271,10 @@ exports.getOrCreateConversation = async (req, res) => {
       else if (targetRole === "parent")     TargetModel = Parent;
       else return res.status(400).json({ success: false, message: "Invalid targetRole." });
 
-      const targetUser = await TargetModel.findById(targetUserId).select("name");
+      const targetQuery = { _id: targetUserId };
+      if (TargetModel === Admin) targetQuery._id = schoolId;
+      else targetQuery.school = schoolId;
+      const targetUser = await TargetModel.findOne(targetQuery).select("name");
       if (!targetUser)
         return res.status(404).json({ success: false, message: "Target user not found." });
 
@@ -328,29 +332,31 @@ exports.getMessages = async (req, res) => {
   try {
     const { user, schoolId } = req;
     const { conversationId } = req.params;
-    const { page = 1, limit = 50 } = req.query;
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
 
     const conversation = await Conversation.findOne({
       _id: conversationId,
+      school: schoolId,
       "participants.userId": user._id,
     });
     if (!conversation)
       return res.status(404).json({ success: false, message: "Conversation not found." });
 
-    const messages = await Message.find({ conversation: conversationId })
+    const messages = await Message.find({ conversation: conversationId, school: schoolId })
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
-      .limit(Number(limit));
+      .limit(limit);
 
     // Mark received messages as read
     await Message.updateMany(
-      { conversation: conversationId, sender: { $ne: user._id }, read: false },
+      { conversation: conversationId, school: schoolId, sender: { $ne: user._id }, read: false },
       { $set: { read: true, readAt: new Date() } }
     );
 
     // Reset unread counter for this participant
     await Conversation.updateOne(
-      { _id: conversationId, "participants.userId": user._id },
+      { _id: conversationId, school: schoolId, "participants.userId": user._id },
       { $set: { "participants.$.unread": 0 } }
     );
 
@@ -367,8 +373,9 @@ exports.sendMessage = async (req, res) => {
     const { conversationId } = req.params;
     const { text } = req.body;
 
-    if (!text || !text.trim())
+    if (typeof text !== "string" || !text.trim())
       return res.status(400).json({ success: false, message: "Message text required." });
+    if (text.length > 2000) return res.status(400).json({ success: false, message: "Message is too long." });
 
     const conversation = await Conversation.findOne({
       _id: conversationId,
@@ -395,7 +402,7 @@ exports.sendMessage = async (req, res) => {
     );
 
     await Conversation.updateOne(
-      { _id: conversationId },
+      { _id: conversationId, school: schoolId, "participants.userId": user._id },
       {
         $set: { lastMessage: text.trim(), lastMessageAt: new Date(), lastSenderId: user._id },
         ...(otherParticipant && {
@@ -440,7 +447,7 @@ exports.deleteMessage = async (req, res) => {
     const { user } = req;
     const { messageId } = req.params;
 
-    const msg = await Message.findOne({ _id: messageId, sender: user._id });
+    const msg = await Message.findOne({ _id: messageId, school: req.schoolId, sender: user._id });
     if (!msg) return res.status(404).json({ success: false, message: "Message not found." });
 
     await msg.deleteOne();

@@ -1,5 +1,7 @@
 const TimetableEntry = require("../models/TimetableEntry");
 const Student        = require("../models/Student");
+const Teacher        = require("../models/Teacher");
+const Parent         = require("../models/Parent");
 const Class          = require("../models/Class");
 const SchoolPeriod   = require("../models/SchoolPeriod");
 
@@ -16,6 +18,11 @@ exports.upsertEntry = async (req, res) => {
     const pNum = Number(periodNumber);
     if (pNum < 1)
       return res.status(400).json({ success: false, message: "periodNumber must be >= 1." });
+
+    const cls = await Class.findOne({ _id: classId, school: req.schoolId });
+    if (!cls) return res.status(404).json({ success: false, message: "Class not found." });
+    if (teacherId && !(await Teacher.exists({ _id: teacherId, school: req.schoolId })))
+      return res.status(400).json({ success: false, message: "Teacher must belong to this school." });
 
     // Look up real times from dynamic SchoolPeriod config
     const schoolPeriod = await SchoolPeriod.findOne({ school: req.schoolId, periodNumber: pNum, isBreak: false });
@@ -36,7 +43,7 @@ exports.upsertEntry = async (req, res) => {
           endTime:      resolvedEnd,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     )
       .populate("teacherId", "name")
       .populate("classId",   "name section");
@@ -52,6 +59,14 @@ exports.upsertEntry = async (req, res) => {
 exports.getClassTimetable = async (req, res) => {
   try {
     const { classId } = req.params;
+    const cls = await Class.findOne({ _id: classId, school: req.schoolId }).select("_id");
+    if (!cls) return res.status(404).json({ success: false, message: "Class not found." });
+    if (req.userRole === "teacher") {
+      const assigned = await Teacher.exists({ _id: req.user._id, school: req.schoolId, assignedClasses: classId });
+      if (!assigned) return res.status(403).json({ success: false, message: "Access denied." });
+    } else if (req.userRole !== "schooladmin") {
+      return res.status(403).json({ success: false, message: "Access denied." });
+    }
     const entries = await TimetableEntry.find({ school: req.schoolId, classId })
       .populate("teacherId", "name")
       .sort({ day: 1, periodNumber: 1 });
@@ -66,7 +81,15 @@ exports.getClassTimetable = async (req, res) => {
 exports.getTeacherTimetable = async (req, res) => {
   try {
     const teacherId = req.params.teacherId;
-    const entries = await TimetableEntry.find({ school: req.schoolId, teacherId })
+    if (!["schooladmin", "teacher"].includes(req.userRole))
+      return res.status(403).json({ success: false, message: "Access denied." });
+    if (req.userRole === "teacher" && teacherId !== req.user._id.toString())
+      return res.status(403).json({ success: false, message: "Access denied." });
+    const teacher = await Teacher.findOne({ _id: teacherId, school: req.schoolId }).select("assignedClasses");
+    if (!teacher) return res.status(404).json({ success: false, message: "Teacher not found." });
+    const query = { school: req.schoolId, teacherId };
+    if (req.userRole === "teacher") query.classId = { $in: teacher.assignedClasses };
+    const entries = await TimetableEntry.find(query)
       .populate("classId", "name section")
       .sort({ day: 1, periodNumber: 1 });
     res.json({ success: true, data: entries });
@@ -81,6 +104,19 @@ exports.getStudentTimetable = async (req, res) => {
   try {
     const student = await Student.findOne({ _id: req.params.studentId, school: req.schoolId });
     if (!student) return res.status(404).json({ success: false, message: "Student not found." });
+
+    if (req.userRole === "student" && req.user._id.toString() !== student._id.toString())
+      return res.status(403).json({ success: false, message: "Access denied." });
+    if (req.userRole === "parent") {
+      const linked = await Parent.exists({ _id: req.user._id, school: req.schoolId, students: student._id });
+      if (!linked) return res.status(403).json({ success: false, message: "Access denied." });
+    }
+    if (req.userRole === "teacher") {
+      const assigned = await Teacher.exists({ _id: req.user._id, school: req.schoolId, assignedClasses: { $in: await Class.find({ school: req.schoolId, name: student.class, section: student.section }).distinct("_id") } });
+      if (!assigned) return res.status(403).json({ success: false, message: "Access denied." });
+    } else if (!["schooladmin", "student", "parent"].includes(req.userRole)) {
+      return res.status(403).json({ success: false, message: "Access denied." });
+    }
 
     const classQuery = { school: req.schoolId, name: student.class };
     if (student.section) classQuery.section = student.section;
