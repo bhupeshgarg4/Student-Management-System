@@ -269,6 +269,10 @@ export default function Login() {
             </button>
           </div>
 
+          <p className="text-center text-xs text-muted-foreground">
+            <a href="/privacy-policy" className="hover:text-primary hover:underline">Privacy Policy</a>
+          </p>
+
           {/* Role selector cards */}
           <div>
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-heading">

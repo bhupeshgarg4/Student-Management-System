@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { PermissionsProvider } from "@/contexts/PermissionsContext";
 import Login from "./pages/Login";
 import ResetPassword from "./pages/ResetPassword";
+import PrivacyPolicy from "./pages/PrivacyPolicy";
 import RoleDashboard from "./pages/RoleDashboard";
 import Students from "./pages/Students";
 import StudentProfile from "./pages/StudentProfile";
@@ -48,6 +49,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
       <Route path="/" element={<ProtectedRoute><RoleDashboard /></ProtectedRoute>} />
       <Route path="/students" element={<ProtectedRoute allowedRoles={["school_admin"]}><Students /></ProtectedRoute>} />
       <Route path="/students/:id" element={<ProtectedRoute allowedRoles={["school_admin"]}><StudentProfile /></ProtectedRoute>} />
